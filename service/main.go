@@ -2,19 +2,22 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
+	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
 
@@ -76,28 +79,23 @@ func run() error {
 	if !projectID.MatchString(project) || len(secret) < 32 || strings.ContainsAny(secret, " \t\r\n") {
 		return errors.New("set UMMKA_FIREBASE_PROJECT and a random UMMKA_PUSH_SECRET of at least 32 characters")
 	}
-	addr := os.Getenv("UMMKA_LISTEN")
-	if addr == "" {
-		addr = "127.0.0.1:8080"
-	}
-	client, err := google.DefaultClient(context.Background(), scope)
+	// The OAuth token exchange uses a separate HTTP client from FCM.
+	auth := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: 10 * time.Second})
+	client, err := google.DefaultClient(auth, scope)
 	if err != nil {
 		return errors.New("application default credentials unavailable for Firebase")
 	}
-	server := &http.Server{
-		Addr:              addr,
-		Handler:           handler(secret, fcm(client, project)),
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
-		IdleTimeout: time.Minute, MaxHeaderBytes: 8192,
-	}
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("serve: %w", err)
-	}
-	return nil
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	return serve(ctx,
+		cmp.Or(os.Getenv("UMMKA_LISTEN"), "127.0.0.1:8080"),
+		cmp.Or(os.Getenv("UMMKA_HEALTH_LISTEN"), "127.0.0.1:9100"),
+		handler(secret, fcm(client, project)))
 }
 
 func main() {
 	if err := run(); err != nil {
-		log.Fatal(err)
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error(err.Error())
+		os.Exit(1)
 	}
 }

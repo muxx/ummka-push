@@ -20,3 +20,9 @@ Send `POST /v1/android` with `Authorization: Bearer <secret>` and JSON containin
 | 502 | Check the provider configuration and payload. Keep the token. |
 
 The service holds no device registry. Do not share its credential across organizations.
+
+## Runtime
+
+Set `UMMKA_HEALTH_LISTEN` for the separate probe listener (default `127.0.0.1:9100`). Keep it private. `GET /healthz` returns 204 once both ports are bound. It only checks the local process. It does not verify Google credentials or FCM connectivity.
+
+The container runs as non-root with a read-only filesystem. For rolling updates use `sleep 3` as the pre-stop command and allow at least 35 seconds in total. SIGTERM stops accepting requests and allows 30 seconds to finish active requests.

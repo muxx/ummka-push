@@ -35,5 +35,6 @@ image:
 	@set -eu; dir=$$(mktemp -d); trap 'rm -r "$$dir"' EXIT; \
 	for arch in amd64 arm64; do \
 		docker buildx build --platform "linux/$$arch" --output "type=local,dest=$$dir/$$arch" .; \
+		go version -m "$$dir/$$arch/usr/bin/sleep" | grep -F "GOARCH=$$arch"; \
 		go version -m "$$dir/$$arch/push" | grep -F "GOARCH=$$arch"; \
 	done
