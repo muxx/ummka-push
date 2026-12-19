@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"regexp"
@@ -57,14 +58,29 @@ func (p *pushPlugin) ServeHTTP(c *plugin.Context, w http.ResponseWriter, r *http
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	if r.Method != http.MethodPut && r.Method != http.MethodDelete {
-		w.Header().Set("Allow", "PUT, DELETE")
+	if r.Method != http.MethodGet && r.Method != http.MethodPut && r.Method != http.MethodDelete {
+		w.Header().Set("Allow", "GET, PUT, DELETE")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 	s, status := p.session(r.Header.Get("Mattermost-User-Id"), c.SessionId)
 	if status != 0 {
 		w.WriteHeader(status)
+		return
+	}
+	if r.Method == http.MethodGet {
+		_, raw, err := p.load(s.UserId)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("ETag", deviceTag(raw))
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	tags := r.Header.Values("If-Match")
+	if len(tags) != 1 || tags[0] == "" {
+		w.WriteHeader(http.StatusPreconditionRequired)
 		return
 	}
 	var target installation
@@ -77,7 +93,11 @@ func (p *pushPlugin) ServeHTTP(c *plugin.Context, w http.ResponseWriter, r *http
 			return
 		}
 	}
-	registration, err := p.register(s, target)
+	registration, err := p.registerIf(s, target, tags[0])
+	if errors.Is(err, errChanged) {
+		w.WriteHeader(http.StatusPreconditionFailed)
+		return
+	}
 	if err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return

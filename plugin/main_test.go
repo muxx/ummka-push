@@ -58,6 +58,11 @@ func fixture() (*pushPlugin, *fakeAPI) {
 	return p, api
 }
 
+// Internal registry fixtures exercise the optimistic retry loop without HTTP.
+func (p *pushPlugin) register(s *model.Session, target installation) (string, error) {
+	return p.registerIf(s, target, "")
+}
+
 func TestSessionBoundary(t *testing.T) {
 	p, a := fixture()
 	a.sessions["integration"] = &model.Session{Id: "integration", UserId: "owner", IsOAuth: true}
@@ -78,6 +83,7 @@ func TestSessionBoundary(t *testing.T) {
 	} {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/device", strings.NewReader(tc.body))
 		r.Header.Set("Mattermost-User-Id", tc.user)
+		r.Header.Set("If-Match", deviceTag(nil))
 		w := httptest.NewRecorder()
 		p.ServeHTTP(&plugin.Context{SessionId: tc.id}, w, r)
 		if w.Code != tc.status || w.Body.Len() != 0 {
