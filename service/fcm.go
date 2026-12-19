@@ -23,8 +23,8 @@ func fcm(client *http.Client, project string) func(context.Context, delivery) re
 	return func(ctx context.Context, d delivery) result {
 		data := map[string]string{"type": "message", "event_id": d.EventID}
 		if d.PostID != "" {
-			data["registration_id"] = d.RegistrationID
-			data["post_id"] = d.PostID
+			data["registration_id"] = string(d.RegistrationID)
+			data["post_id"] = string(d.PostID)
 		}
 		if d.Preview != nil {
 			data["preview_title"] = d.Preview.Title

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mattermost/mattermost/server/public/model"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -35,6 +37,10 @@ func TestAccess(t *testing.T) {
 		{"Bearer " + key, `{"token":"installation","event_id":"bad"}`, 400},
 		{"Bearer " + key, `{"token":"a","event_id":"abcdefghijklmnop","message":"extra"}`, 400},
 		{"Bearer " + key, requestBody + requestBody, 400},
+		{"Bearer " + key, `{"token":"installation","event_id":"abcdefghijklmnop","post_id":""}`, 400},
+		{"Bearer " + key, `{"token":"installation","event_id":"abcdefghijklmnop","registration_id":null}`, 400},
+		{"Bearer " + key, `{"token":"installation","event_id":"abcdefghijklmnop","post_id":"","registration_id":""}`, 400},
+		{"Bearer " + key, `{"token":"installation","event_id":"abcdefghijklmnop","post_id":null,"registration_id":null}`, 400},
 		{"Bearer " + key, `{"token":"installation","event_id":"abcdefghijklmnop","preview":{"title":"Secret"}}`, 400},
 		{"Bearer " + key, strings.Repeat(" ", 8192) + requestBody, 400},
 	} {
@@ -135,7 +141,7 @@ func TestDestination(t *testing.T) {
 	const post = "abcdefghijklmnopqrstuvwxyz"
 	registration := strings.Repeat("a", 64)
 	for _, pair := range [][2]string{{post, ""}, {"", registration}, {post, strings.Repeat("x", 64)}, {"https://example.org", registration}} {
-		if (delivery{Token: "device", EventID: "abcdefghijklmnop", PostID: pair[0], RegistrationID: pair[1]}).valid() {
+		if (delivery{Token: "device", EventID: "abcdefghijklmnop", PostID: routeID(pair[0]), RegistrationID: routeID(pair[1])}).valid() {
 			t.Fatal("invalid destination accepted")
 		}
 	}
@@ -148,12 +154,28 @@ func TestDestination(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"name":"ok"}`))}, nil
 	})}
-	d := delivery{Token: "device", EventID: "abcdefghijklmnop", PostID: post, RegistrationID: registration}
-	if !d.valid() || fcm(client, "ummka-app")(t.Context(), d).status != 204 {
-		t.Fatal("valid destination rejected")
-	}
-	data := payload.Message.Data
-	if len(data) != 4 || data["registration_id"] != registration || data["post_id"] != post || data["type"] != "message" || data["event_id"] != d.EventID {
-		t.Fatal("invalid ID-only payload")
+	key := rand.Text()
+	h := handler(key, fcm(client, "ummka-app"))
+	for _, id := range []string{post, "Я" + post[2:], "Ⅷ" + post[3:], "Я" + post[1:], "!" + post[1:]} {
+		d := delivery{Token: "device", EventID: "abcdefghijklmnop", PostID: routeID(id), RegistrationID: routeID(registration)}
+		body, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/android", strings.NewReader(string(body)))
+		req.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		payload.Message.Data = nil
+		h.ServeHTTP(w, req)
+		data := payload.Message.Data
+		if !model.IsValidId(id) {
+			if w.Code != 400 || data != nil {
+				t.Fatal("invalid ID reached the provider")
+			}
+			continue
+		}
+		if w.Code != 204 || len(data) != 4 || data["registration_id"] != registration || data["post_id"] != id || data["type"] != "message" || data["event_id"] != d.EventID {
+			t.Fatal("invalid ID-only payload")
+		}
 	}
 }
