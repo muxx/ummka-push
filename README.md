@@ -2,6 +2,7 @@
 
 Mobile notifications for [Ummka](https://github.com/muxx/ummka) alongside the official Mattermost apps.
 
-The Mattermost plugin will forward eligible notifications to a Go service for Android (FCM) and iOS (APNs). The server keeps its existing push proxy.
+- [Service](service/) sends Android notifications via FCM for one trusted installation.
+- [Plugin](plugin/) currently observes the Mattermost hook on disposable servers. It does not yet register devices or forward notifications.
 
-**Prototype.** Run `make check` with Go and Docker Compose to test the hook on isolated Mattermost servers. No phone or cloud credentials required. The probe does not deliver to devices.
+Run `make check` with Go and Docker Compose. Tests use isolated Mattermost servers and need no cloud credentials.

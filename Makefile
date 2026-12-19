@@ -1,6 +1,6 @@
 .PHONY: check lint integration
 
-check: lint integration
+check: lint integration image
 
 lint:
 	go mod tidy -diff
@@ -24,3 +24,7 @@ integration:
 	  $$compose run --rm --use-aliases receiver; \
 	  $$compose down -v; trap - EXIT; \
 	done
+
+.PHONY: image
+image:
+	docker build .

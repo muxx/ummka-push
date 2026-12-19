@@ -1,0 +1,20 @@
+# Android delivery
+
+Run `go run ./service` or `docker build .` from the repository root. Supply these settings at runtime.
+
+- `UMMKA_FIREBASE_PROJECT` — Firebase project ID for the Android app `muxx.ummka`.
+- `UMMKA_PUSH_SECRET` — a random bearer secret of at least 32 characters for one trusted server.
+- [Google Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) with permission to send FCM messages.
+- `UMMKA_LISTEN` defaults to `127.0.0.1:8080`. Use a private listener behind HTTPS. Keep request headers and bodies out of logs.
+
+Send `POST /v1/android` with `Authorization: Bearer <secret>` and JSON containing `token` and a stable, opaque `event_id` (16–128 ASCII letters, digits, hyphens or underscores). A retry must reuse the ID. Only add `preview` with `title` and `body` (up to 512 and 2048 UTF-8 bytes) when Mattermost permits those fields to leave the server. Omit it for ID-only notifications.
+
+| HTTP | Caller action |
+| --- | --- |
+| 204 | FCM accepted the message. Device delivery is unconfirmed. |
+| 400 / 401 | Fix the request or credentials. |
+| 410 | Retire this registration if its token is still current. |
+| 503 | Retry with backoff after `Retry-After` seconds. |
+| 502 | Check the provider configuration and payload. Keep the token. |
+
+The service holds no device registry. Do not share its credential across organizations.
