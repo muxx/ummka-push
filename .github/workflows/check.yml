@@ -32,7 +32,7 @@ jobs:
         shell: bash
         run: |
           number='(0|[1-9][0-9]*)'
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v$number[.]$number[.]$number$ ]]; then
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v${number}[.]${number}[.]${number}$ ]]; then
             echo "Expected a vX.Y.Z release tag" >&2
             exit 1
           fi
