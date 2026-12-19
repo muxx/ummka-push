@@ -1,6 +1,8 @@
 # Android delivery
 
-Run `go run ./service` or `docker build .` from the repository root. Supply these settings at runtime.
+Run `go run ./service` or `docker build .` from the repository root. After checks pass, a tag such as `v0.1.0` publishes `ghcr.io/muxx/ummka-push:0.1.0` for Linux AMD64 and ARM64. On first publication, make the package public in GitHub Packages for anonymous pulls. Use the digest from the publish job for deployments.
+
+Supply these settings at runtime.
 
 - `UMMKA_FIREBASE_PROJECT` — Firebase project ID for the Android app `muxx.ummka`.
 - `UMMKA_PUSH_SECRET` — a random bearer secret of at least 32 characters for one trusted server.
