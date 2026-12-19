@@ -1,0 +1,7 @@
+{
+  "id": "app.ummka.push-probe",
+  "name": "Ummka Push (test probe)",
+  "version": "0.0.1",
+  "min_server_version": "10.10.3",
+  "server": {"executables": {"linux-amd64": "probe"}}
+}
