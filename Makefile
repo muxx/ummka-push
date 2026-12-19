@@ -3,6 +3,7 @@
 check: lint integration image
 
 lint:
+	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 	go mod tidy -diff
 	go mod verify
 	go vet ./...
@@ -27,4 +28,8 @@ integration:
 
 .PHONY: image
 image:
-	docker build .
+	@set -eu; dir=$$(mktemp -d); trap 'rm -r "$$dir"' EXIT; \
+	for arch in amd64 arm64; do \
+		docker buildx build --platform "linux/$$arch" --output "type=local,dest=$$dir/$$arch" .; \
+		go version -m "$$dir/$$arch/push" | grep -F "GOARCH=$$arch"; \
+	done
