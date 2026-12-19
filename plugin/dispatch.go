@@ -90,7 +90,11 @@ func (p *pushPlugin) OnDeactivate() error {
 }
 
 func (p *pushPlugin) NotificationWillBePushed(msg *model.PushNotification, userID string) (*model.PushNotification, string) {
-	if msg == nil || msg.Type != model.PushTypeMessage || msg.PostId == "" || userID == "" || p.config.Load() == nil {
+	// Other plugins also send "message" alerts, including incoming Calls.
+	if msg == nil || msg.Type != model.PushTypeMessage || msg.SubType != "" || msg.Transport != model.PushTransportStandard {
+		return nil, ""
+	}
+	if msg.PostId == "" || userID == "" || p.config.Load() == nil {
 		return nil, ""
 	}
 	sum := sha256.Sum256([]byte(userID + ":" + msg.PostId))

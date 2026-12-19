@@ -48,6 +48,13 @@ func TestNotificationDecision(t *testing.T) {
 	notify(nil, "owner")
 	notify(&model.PushNotification{Type: model.PushTypeClear, PostId: "other"}, "owner")
 	notify(&msg, "")
+	calls := msg
+	calls.SubType = model.PushSubTypeCalls
+	notify(&calls, "owner")
+	calls.Transport = model.PushTransportVoIP
+	notify(&calls, "owner")
+	calls.SubType = ""
+	notify(&calls, "owner")
 	if len(p.jobs) != 0 {
 		t.Fatal("enqueued a disabled or unsupported event")
 	}

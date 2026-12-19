@@ -306,28 +306,29 @@ func TestPush(t *testing.T) {
 	check(t, err)
 	post("followed thread after device logout", channel.Id, root, "after logout", 1, 0)
 
-	_, err = recipient.Logout(ctx)
-	check(t, err)
-	post("Ummka logout", channel.Id, "", "@recipient signed out", 0, 0)
-	// An event for a different account must not reach the previous recipient.
+	// Both accounts have live registrations. Only the DM recipient should get a push.
 	author.NotifyProps["push"] = "mention"
 	author.NotifyProps["push_status"] = "online"
 	_, _, err = sender.PatchUser(ctx, author.Id, &model.UserPatch{NotifyProps: author.NotifyProps})
 	check(t, err)
-	other := model.NewAPIv4Client(server)
-	_, _, err = other.Login(ctx, user.Username, password)
+	reverse, _, err := recipient.CreatePost(ctx, &model.Post{ChannelId: dm.Id, Message: "to the author"})
 	check(t, err)
-	reverse, _, err := other.CreatePost(ctx, &model.Post{ChannelId: dm.Id, Message: "to the author"})
-	check(t, err)
+	expected = append(expected, expectation{"no push to the DM sender", reverse.Id, 0, 0})
 	deadline := time.Now().Add(10 * time.Second)
 	for len(relay.tokens(author.Id, reverse.Id)) == 0 && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
+	if len(relay.tokens(author.Id, reverse.Id)) == 0 {
+		t.Fatal("second account did not receive the DM")
+	}
+	_, err = recipient.Logout(ctx)
+	check(t, err)
+	post("Ummka logout", channel.Id, "", "@recipient signed out", 0, 0)
+	// Recheck all deliveries after pending workers have had time to run.
+	time.Sleep(time.Second)
 	if !slices.Equal(relay.tokens(author.Id, reverse.Id), []string{"author-phone"}) {
 		t.Fatal("second account was not isolated")
 	}
-	// Recheck negative cases and duplicates after the final positive control.
-	time.Sleep(time.Second)
 	for _, want := range expected {
 		a, b := observed(want.id), official(want.id)
 		t.Logf("%s: ummka=%d proxy=%d", want.name, a, b)

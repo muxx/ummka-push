@@ -17,6 +17,6 @@ Both return 204 on success, including repeats. Errors include 400 for invalid in
 
 ## Delivery limits
 
-The plugin queues message pushes as prepared by Mattermost. ID-only pushes omit previews. Check other notification plugins before deploying, since a later hook can still cancel or edit the official push.
+`NotificationWillBePushed` also receives alerts from other plugins. The Android relay handles standard chat messages with a post ID, no subtype and the default transport. It skips Calls (`sub_type=calls`), other nonempty subtypes, VoIP and non-message notifications. ID-only pushes omit previews. Check other notification plugins before deploying, since a later hook can still cancel or edit the official push.
 
 Delivery is best effort. A restart, overload or failed session check can drop an event. Each attempt rechecks the registration and session. Transient service failures get up to two retries within five minutes with the same event ID. A 410 response retires only the rejected registration.
