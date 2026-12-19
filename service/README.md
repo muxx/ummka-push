@@ -25,4 +25,4 @@ The service holds no device registry. Do not share its credential across organiz
 
 Set `UMMKA_HEALTH_LISTEN` for the separate probe listener (default `127.0.0.1:9100`). For Kubernetes HTTP probes, bind to the Pod network with `:9100` and keep that port out of Services and public routes. `GET /healthz` returns 204 once both ports are bound. A successful response means the probe handler is running. A probe already in flight can finish during shutdown. It only checks the local process. It does not verify Google credentials or FCM connectivity.
 
-The container runs as non-root with a read-only filesystem. For rolling updates use `sleep 3` as the pre-stop command and allow at least 35 seconds in total. SIGTERM closes both listeners concurrently and allows 30 seconds to finish active requests.
+The image runs as non-root and supports a read-only root filesystem. Set `securityContext.readOnlyRootFilesystem: true` on the Kubernetes container or pass `--read-only` to Docker. For rolling updates use `sleep 3` as the pre-stop command and allow at least 35 seconds in total. SIGTERM closes both listeners concurrently and allows 30 seconds to finish active requests.
