@@ -329,14 +329,19 @@ func TestPush(t *testing.T) {
 	if len(relay.tokens(author.Id, reverse.Id)) == 0 {
 		t.Fatal("second account did not receive the DM")
 	}
+	// Keep both sessions live while checking for delayed sender deliveries.
+	quietUntil := time.Now().Add(time.Second)
+	for time.Now().Before(quietUntil) {
+		if observed(reverse.Id) != 0 || !slices.Equal(relay.tokens(author.Id, reverse.Id), []string{"author-phone"}) {
+			t.Fatal("second account was not isolated")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	_, err = recipient.Logout(ctx)
 	check(t, err)
 	post("Ummka logout", channel.Id, "", "@recipient signed out", 0, 0)
 	// Recheck all deliveries after pending workers have had time to run.
 	time.Sleep(time.Second)
-	if !slices.Equal(relay.tokens(author.Id, reverse.Id), []string{"author-phone"}) {
-		t.Fatal("second account was not isolated")
-	}
 	for _, want := range expected {
 		a, b := observed(want.id), official(want.id)
 		t.Logf("%s: ummka=%d proxy=%d", want.name, a, b)

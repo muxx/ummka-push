@@ -139,8 +139,7 @@ func (p *pushPlugin) dispatch(ctx context.Context, e event) {
 }
 
 func (p *pushPlugin) deliver(ctx context.Context, e event, id string, d device, attempt int) {
-	c := p.config.Load()
-	if c == nil || ctx.Err() != nil || time.Since(e.created) >= maxAge {
+	if p.config.Load() == nil || ctx.Err() != nil || time.Since(e.created) >= maxAge {
 		return
 	}
 	s, status := p.session(e.user, id)
@@ -154,10 +153,13 @@ func (p *pushPlugin) deliver(ctx context.Context, e event, id string, d device, 
 		return
 	}
 	current, _, err := p.load(e.user)
-	if err != nil || current[id] != d {
+	c := p.config.Load()
+	if err != nil || current[id] != d || c == nil || ctx.Err() != nil || time.Since(e.created) >= maxAge {
 		return
 	}
-	status, delay := send(ctx, c, e, d.Token)
+	attemptCtx, cancel := context.WithDeadline(ctx, e.created.Add(maxAge))
+	status, delay := send(attemptCtx, c, e, d.Token)
+	cancel()
 	switch status {
 	case http.StatusNoContent:
 		return

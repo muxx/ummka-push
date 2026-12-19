@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -337,4 +338,35 @@ func TestRegistrationChangesDuringSessionCheck(t *testing.T) {
 		}})
 		p.dispatch(t.Context(), event{user: s.UserId, created: time.Now(), ID: "first"})
 	}
+}
+
+func TestRetryExpiresDuringSessionCheck(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("expired retry reached the service")
+		w.WriteHeader(204)
+	}))
+	defer srv.Close()
+	synctest.Test(t, func(t *testing.T) {
+		p, api := fixture()
+		s := api.sessions["login"]
+		p.config.Store(testConfig(srv.URL))
+		if err := p.register(s, "phone"); err != nil {
+			t.Fatal(err)
+		}
+		d, _, err := p.load(s.UserId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked := false
+		p.SetAPI(sessionLookup{api, func() {
+			checked = true
+			time.Sleep(time.Second)
+		}})
+		e := event{user: s.UserId, created: time.Now(), ID: "first"}
+		time.Sleep(maxAge - time.Millisecond)
+		p.deliver(t.Context(), e, s.Id, d[s.Id], 1)
+		if !checked {
+			t.Fatal("retry did not enter session lookup")
+		}
+	})
 }
