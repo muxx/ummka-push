@@ -39,10 +39,6 @@ func (a *fakeAPI) KVCompareAndSet(key string, old, next []byte) (bool, *model.Ap
 	a.records[key] = next
 	return true, nil
 }
-func (a *fakeAPI) KVCompareAndDelete(key string, old []byte) (bool, *model.AppError) {
-	return a.KVCompareAndSet(key, old, nil)
-}
-
 func fixture() (*pushPlugin, *fakeAPI) {
 	api := &fakeAPI{sessions: map[string]*model.Session{"login": {Id: "login", UserId: "owner"}}, records: make(map[string][]byte)}
 	p := &pushPlugin{}
@@ -123,12 +119,11 @@ func TestRegistrations(t *testing.T) {
 func TestNewLoginAfterRevocations(t *testing.T) {
 	p, api := fixture()
 	s := api.sessions["login"]
-	if err := p.update(s.UserId, func(d devices) bool {
+	if err := p.update(s.UserId, func(d devices) {
 		for i := range maxDevices {
 			id := strconv.Itoa(i)
 			d[id] = device{Token: id, Registered: int64(i)}
 		}
-		return true
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -138,5 +133,53 @@ func TestNewLoginAfterRevocations(t *testing.T) {
 	d, _, err := p.load(s.UserId)
 	if err != nil || len(d) != maxDevices || d["0"].Token != "" || d[s.Id].Token != "new" {
 		t.Fatal("new login did not replace the oldest registration")
+	}
+}
+
+type staleRead struct {
+	*fakeAPI
+	value     []byte
+	remaining int
+}
+
+func (a *staleRead) KVGet(key string) ([]byte, *model.AppError) {
+	if a.remaining > 0 {
+		a.remaining--
+		return a.value, nil
+	}
+	return a.fakeAPI.KVGet(key)
+}
+
+func TestRegistrationConfirmsNoOpOnWriter(t *testing.T) {
+	p, api := fixture()
+	s := api.sessions["login"]
+	if err := p.register(s, "first"); err != nil {
+		t.Fatal(err)
+	}
+	_, first, err := p.load(s.UserId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The replica still has no row after the first PUT.
+	p.SetAPI(&staleRead{fakeAPI: api, remaining: 1})
+	if err := p.register(s, ""); err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := p.load(s.UserId)
+	if err != nil || len(d) != 0 {
+		t.Fatal("DELETE incorrectly trusted an empty replica")
+	}
+	// The replica still shows the original token after DELETE.
+	p.SetAPI(&staleRead{fakeAPI: api, value: first, remaining: 1})
+	if err := p.register(s, "first"); err != nil {
+		t.Fatal(err)
+	}
+	d, _, err = p.load(s.UserId)
+	if err != nil || d[s.Id].Token != "first" {
+		t.Fatal("PUT incorrectly trusted a stale registration")
+	}
+	p.SetAPI(&staleRead{fakeAPI: api, remaining: 20})
+	if err := p.register(s, ""); err == nil {
+		t.Fatal("acknowledged DELETE despite persistent replica lag")
 	}
 }

@@ -306,3 +306,35 @@ func TestGoneRetiresDevice(t *testing.T) {
 		t.Fatal("retired device received another request")
 	}
 }
+
+type sessionLookup struct {
+	*fakeAPI
+	onLookup func()
+}
+
+func (a sessionLookup) GetSession(id string) (*model.Session, *model.AppError) {
+	a.onLookup()
+	return a.fakeAPI.GetSession(id)
+}
+
+func TestRegistrationChangesDuringSessionCheck(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("dispatched after registration changed")
+		w.WriteHeader(204)
+	}))
+	defer srv.Close()
+	for _, replacement := range []string{"", "replacement"} {
+		p, api := fixture()
+		s := api.sessions["login"]
+		p.config.Store(testConfig(srv.URL))
+		if err := p.register(s, "original"); err != nil {
+			t.Fatal(err)
+		}
+		p.SetAPI(sessionLookup{api, func() {
+			if err := p.register(s, replacement); err != nil {
+				t.Fatal(err)
+			}
+		}})
+		p.dispatch(t.Context(), event{user: s.UserId, created: time.Now(), ID: "first"})
+	}
+}

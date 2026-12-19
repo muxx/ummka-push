@@ -143,10 +143,6 @@ func (p *pushPlugin) deliver(ctx context.Context, e event, id string, d device, 
 	if c == nil || ctx.Err() != nil || time.Since(e.created) >= maxAge {
 		return
 	}
-	current, _, err := p.load(e.user)
-	if err != nil || current[id] != d {
-		return
-	}
 	s, status := p.session(e.user, id)
 	if status != 0 {
 		if status == http.StatusUnauthorized {
@@ -155,6 +151,10 @@ func (p *pushPlugin) deliver(ctx context.Context, e event, id string, d device, 
 		return
 	}
 	if s.Props[model.SessionPropDeviceNotificationDisabled] == "true" {
+		return
+	}
+	current, _, err := p.load(e.user)
+	if err != nil || current[id] != d {
 		return
 	}
 	status, delay := send(ctx, c, e, d.Token)

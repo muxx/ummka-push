@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"time"
@@ -15,6 +16,11 @@ type device struct {
 
 type devices map[string]device // Mattermost session ID -> Android installation
 
+type registry struct {
+	Revision string
+	Devices  devices
+}
+
 const maxDevices = 64
 
 var errStorage = errors.New("device registry unavailable")
@@ -24,36 +30,33 @@ func (p *pushPlugin) load(user string) (devices, []byte, error) {
 	if err != nil {
 		return nil, nil, errStorage
 	}
-	d := make(devices)
-	if raw != nil && (json.Unmarshal(raw, &d) != nil || d == nil) {
+	if raw == nil {
+		return make(devices), nil, nil
+	}
+	var row registry
+	if json.Unmarshal(raw, &row) != nil || row.Devices == nil {
 		return nil, nil, errStorage
 	}
-	return d, raw, nil
+	return row.Devices, raw, nil
 }
 
 // A user's registrations share one CAS key so a token can move between logins
 // without losing concurrent updates from other devices or cluster nodes.
-func (p *pushPlugin) update(user string, change func(devices) bool) error {
+func (p *pushPlugin) update(user string, change func(devices)) error {
 	key := "devices:" + user
 	for range 8 {
 		d, raw, err := p.load(user)
 		if err != nil {
 			return err
 		}
-		if !change(d) {
-			return nil
+		change(d)
+		// Even a no-op must compare against the writer. A replica may have
+		// missed a PUT, and MySQL can report zero rows for identical updates.
+		next, err := json.Marshal(registry{Revision: rand.Text(), Devices: d})
+		if err != nil {
+			return errStorage
 		}
-		var ok bool
-		var appErr *model.AppError
-		if len(d) == 0 {
-			ok, appErr = p.API.KVCompareAndDelete(key, raw)
-		} else {
-			next, err := json.Marshal(d)
-			if err != nil {
-				return errStorage
-			}
-			ok, appErr = p.API.KVCompareAndSet(key, raw, next)
-		}
+		ok, appErr := p.API.KVCompareAndSet(key, raw, next)
 		if appErr != nil {
 			return errStorage
 		}
@@ -65,14 +68,14 @@ func (p *pushPlugin) update(user string, change func(devices) bool) error {
 }
 
 func (p *pushPlugin) register(s *model.Session, token string) error {
-	return p.update(s.UserId, func(d devices) bool {
+	return p.update(s.UserId, func(d devices) {
 		current := d[s.Id]
 		if token == "" {
 			delete(d, s.Id)
-			return current.Token != ""
+			return
 		}
 		if current.Token == token {
-			return false
+			return
 		}
 		for id, other := range d {
 			if other.Token == token {
@@ -91,17 +94,15 @@ func (p *pushPlugin) register(s *model.Session, token string) error {
 			delete(d, oldest)
 		}
 		d[s.Id] = device{Token: token, Registered: time.Now().UnixNano()}
-		return true
 	})
 }
 
 // A delayed rejection must not delete a replacement or a later re-registration.
 func (p *pushPlugin) retire(user, id string, old device) error {
-	return p.update(user, func(d devices) bool {
+	return p.update(user, func(d devices) {
 		if d[id] != old {
-			return false
+			return
 		}
 		delete(d, id)
-		return true
 	})
 }

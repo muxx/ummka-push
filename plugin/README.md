@@ -15,6 +15,10 @@ Use the current Mattermost login at `/plugins/app.ummka.push/v1/device`.
 
 Both return 204 on success, including repeats. Errors include 400 for invalid input, 401 for a missing or invalid login and 503 for unavailable session or registration storage. The plugin keeps the 64 most recent distinct registrations per user in Mattermost's plugin KV store. A new login at capacity replaces the oldest registration, even if still active. The official device ID stays untouched.
 
+Use a primary database for Mattermost session and plugin KV reads. Asynchronous SQL read replicas can return stale sessions or tokens and are unsupported. Each registration change, including a repeated request, must pass a compare-and-swap on the writer.
+
+Successful removal or rotation excludes the old token from subsequent delivery decisions. A request past its final registration check can still complete, including one already handed to the relay.
+
 ## Delivery limits
 
 `NotificationWillBePushed` also receives alerts from other plugins. The Android relay handles standard chat messages with a post ID, no subtype and the default transport. It skips Calls (`sub_type=calls`), other nonempty subtypes, VoIP and non-message notifications. ID-only pushes omit previews. Check other notification plugins before deploying, since a later hook can still cancel or edit the official push.

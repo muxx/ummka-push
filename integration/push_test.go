@@ -118,6 +118,10 @@ func TestPush(t *testing.T) {
 		_, _, err := recipient.PatchUser(ctx, user.Id, &model.UserPatch{NotifyProps: user.NotifyProps})
 		check(t, err)
 	}
+	author.NotifyProps["push"] = "mention"
+	author.NotifyProps["push_status"] = "online"
+	_, _, err = sender.PatchUser(ctx, author.Id, &model.UserPatch{NotifyProps: author.NotifyProps})
+	check(t, err)
 	setPush("mention")
 	sessions, _, err := recipient.GetSessions(ctx, user.Id, "")
 	check(t, err)
@@ -216,17 +220,22 @@ func TestPush(t *testing.T) {
 	webhookID := posts.Order[0]
 	expected = append(expected, expectation{"webhook DM", webhookID, 1, 1})
 	until := time.Now().Add(10 * time.Second)
-	for observed(webhookID) == 0 && time.Now().Before(until) {
+	// Mattermost includes both DM participants for webhook posts.
+	for (observed(webhookID) == 0 || len(relay.tokens(author.Id, webhookID)) == 0) && time.Now().Before(until) {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if relay.title(user.Id, webhookID) != "Builds" {
+	if !slices.Equal(relay.tokens(author.Id, webhookID), []string{"author-phone"}) ||
+		!slices.Equal(relay.tokens(user.Id, webhookID), []string{"phone"}) {
+		t.Fatal("expected one webhook push per participant")
+	}
+	if relay.title(user.Id, webhookID) != "Builds" || relay.title(author.Id, webhookID) != "Builds" {
 		t.Fatal("webhook DM did not use the integration name")
 	}
 	// Make the service wait until the official delivery has already arrived.
 	blocked := make(chan struct{})
 	release := sync.OnceFunc(func() { close(blocked) })
 	defer release()
-	relay.reply(func(string) int {
+	relay.reply("phone", func() int {
 		select {
 		case <-blocked:
 		case <-time.After(12 * time.Second):
@@ -236,17 +245,17 @@ func TestPush(t *testing.T) {
 	})
 	post("blocked service", channel.Id, "", "@recipient stalled", 1, 1)
 	register(recipient, "replacement")
-	relay.reply(nil)
+	relay.reply("", nil)
 	release()
 	var attempts atomic.Int32
-	relay.reply(func(string) int {
+	relay.reply("replacement", func() int {
 		if attempts.Add(1) == 1 {
 			return 503
 		}
 		return 204
 	})
 	retried := post("retry keeps event identity", channel.Id, "", "@recipient retry", 2, 1)
-	relay.reply(nil)
+	relay.reply("", nil)
 	if !slices.Equal(relay.tokens(user.Id, retried), []string{"replacement", "replacement"}) {
 		t.Fatal("retry used unexpected registration")
 	}
@@ -282,9 +291,9 @@ func TestPush(t *testing.T) {
 	_, err = recipient.RevokeSession(ctx, user.Id, tablet)
 	check(t, err)
 	post("revoked tablet", channel.Id, "", "@recipient revoked", 1, 1)
-	relay.reply(func(string) int { return 410 })
+	relay.reply("replacement", func() int { return 410 })
 	post("permanent device failure", channel.Id, "", "@recipient retired", 1, 1)
-	relay.reply(nil)
+	relay.reply("", nil)
 	// TestGoneRetiresDevice checks retirement after the worker finishes.
 	// An observed HTTP request alone does not mean the KV update is done.
 	register(recipient, "restored")
@@ -307,9 +316,8 @@ func TestPush(t *testing.T) {
 	post("followed thread after device logout", channel.Id, root, "after logout", 1, 0)
 
 	// Both accounts have live registrations. Only the DM recipient should get a push.
-	author.NotifyProps["push"] = "mention"
-	author.NotifyProps["push_status"] = "online"
-	_, _, err = sender.PatchUser(ctx, author.Id, &model.UserPatch{NotifyProps: author.NotifyProps})
+	// Mattermost suppresses online pushes while the target DM is active.
+	_, _, err = sender.ViewChannel(ctx, author.Id, &model.ChannelView{ChannelId: channel.Id, PrevChannelId: dm.Id})
 	check(t, err)
 	reverse, _, err := recipient.CreatePost(ctx, &model.Post{ChannelId: dm.Id, Message: "to the author"})
 	check(t, err)
@@ -394,8 +402,13 @@ func (s *receiver) tokens(user, post string) []string {
 	return append([]string(nil), s.requests[eventID(user, post)]...)
 }
 
-func (s *receiver) reply(f func(string) int) {
+func (s *receiver) reply(device string, f func() int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.respond = f
+	s.respond = func(token string) int {
+		if f != nil && token == device {
+			return f()
+		}
+		return 204
+	}
 }
