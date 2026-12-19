@@ -97,6 +97,11 @@ func (p *pushPlugin) NotificationWillBePushed(msg *model.PushNotification, userI
 	e := event{user: userID, created: time.Now(), ID: hex.EncodeToString(sum[:])}
 	// Only copy content already prepared by Mattermost for the push provider.
 	title := msg.ChannelName
+	// In a DM, ChannelName identifies the webhook owner. Mattermost
+	// supplies OverrideUsername only when the server permits it.
+	if msg.ChannelType == model.ChannelTypeDirect && msg.FromWebhook == "true" && strings.TrimSpace(msg.OverrideUsername) != "" {
+		title = strings.TrimSpace(msg.OverrideUsername)
+	}
 	if title == "" {
 		title = msg.SenderName
 	}

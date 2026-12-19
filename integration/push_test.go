@@ -84,7 +84,7 @@ func TestPush(t *testing.T) {
 	}
 	ctx := t.Context()
 	device := rand.Text()
-	relay := &receiver{secret: rand.Text() + rand.Text(), requests: map[string][]string{}, t: t}
+	relay := &receiver{secret: rand.Text() + rand.Text(), requests: map[string][]string{}, titles: map[string]string{}, t: t}
 	official := proxy(t, device, relay)
 	sender, author, _ := login(t, "author")
 	bundle, err := os.Open("/probe/plugin.tar.gz")
@@ -177,7 +177,10 @@ func TestPush(t *testing.T) {
 
 	post("ordinary channel post", channel.Id, "", "hello", 0, 0)
 	root := post("mention without official device", channel.Id, "", "@recipient hello", 1, 0)
-	post("direct message", dm.Id, "", "direct", 1, 0)
+	direct := post("direct message", dm.Id, "", "direct", 1, 0)
+	if relay.title(user.Id, direct) != "@author" {
+		t.Fatal("unexpected DM sender")
+	}
 	post("thread reply", channel.Id, root, "@recipient reply", 1, 0)
 	_, err = recipient.UpdateThreadFollowForUser(ctx, user.Id, team.Id, root, true)
 	check(t, err)
@@ -196,6 +199,28 @@ func TestPush(t *testing.T) {
 	both := post("parallel delivery", channel.Id, "", "@recipient both", 1, 1)
 	if !slices.Equal(relay.tokens(user.Id, both), []string{"phone"}) {
 		t.Fatal("wrong recipient")
+	}
+	hook, _, err := sender.CreateIncomingWebhook(ctx, &model.IncomingWebhook{ChannelId: channel.Id, DisplayName: "Builds"})
+	check(t, err)
+	payload := `{"channel":"@recipient","username":"Builds","text":"build finished","icon_url":"https://example.invalid/icon.png"}`
+	hookResponse, err := unauth.DoAPIRequestReader(ctx, http.MethodPost, server+"/hooks/"+hook.Id, "application/json", strings.NewReader(payload), nil)
+	if err != nil {
+		t.Fatal("could not post a webhook DM")
+	}
+	check(t, hookResponse.Body.Close())
+	posts, _, err := sender.GetPostsForChannel(ctx, dm.Id, 0, 1, "", false, false)
+	check(t, err)
+	if len(posts.Order) == 0 || posts.Posts[posts.Order[0]].GetProp(model.PostPropsFromWebhook) != "true" {
+		t.Fatal("missing webhook DM")
+	}
+	webhookID := posts.Order[0]
+	expected = append(expected, expectation{"webhook DM", webhookID, 1, 1})
+	until := time.Now().Add(10 * time.Second)
+	for observed(webhookID) == 0 && time.Now().Before(until) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if relay.title(user.Id, webhookID) != "Builds" {
+		t.Fatal("webhook DM did not use the integration name")
 	}
 	// Make the service wait until the official delivery has already arrived.
 	blocked := make(chan struct{})
@@ -317,6 +342,7 @@ type receiver struct {
 	secret   string
 	mu       sync.Mutex
 	requests map[string][]string
+	titles   map[string]string
 	respond  func(string) int
 }
 
@@ -335,6 +361,9 @@ func (s *receiver) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	s.requests[req.ID] = append(s.requests[req.ID], req.Token)
+	if req.Preview != nil {
+		s.titles[req.ID] = req.Preview.Title
+	}
 	respond := s.respond
 	s.mu.Unlock()
 	status := 204
@@ -347,11 +376,21 @@ func (s *receiver) handle(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(status)
 }
 
-func (s *receiver) tokens(user, post string) []string {
+func eventID(user, post string) string {
 	sum := sha256.Sum256([]byte(user + ":" + post))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *receiver) title(user, post string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]string(nil), s.requests[hex.EncodeToString(sum[:])]...)
+	return s.titles[eventID(user, post)]
+}
+
+func (s *receiver) tokens(user, post string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.requests[eventID(user, post)]...)
 }
 
 func (s *receiver) reply(f func(string) int) {

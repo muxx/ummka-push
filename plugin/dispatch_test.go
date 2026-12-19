@@ -238,3 +238,39 @@ func TestBothRetriesShareOneSlot(t *testing.T) {
 		t.Fatal("expected three attempts with a single reservation")
 	}
 }
+
+func TestWebhookPreview(t *testing.T) {
+	p, _ := fixture()
+	p.config.Store(testConfig("https://example.org"))
+	p.jobs = make(chan event, 1)
+	msg := model.PushNotification{
+		Type: model.PushTypeMessage, PostId: "post", ChannelName: "@owner", ChannelType: model.ChannelTypeDirect,
+		SenderName: "Builds", Message: "ready", FromWebhook: "true", OverrideUsername: " Builds ",
+		OverrideIconURL: "https://example.invalid/icon.png", SenderId: "owner",
+	}
+	checkPreview := func(m model.PushNotification, want *preview) {
+		t.Helper()
+		original := m
+		p.NotificationWillBePushed(&m, "recipient")
+		got := (<-p.jobs).preview
+		if m != original || (got == nil) != (want == nil) || got != nil && *got != *want {
+			t.Error("unexpected webhook preview or changed official notification")
+		}
+	}
+	checkPreview(msg, &preview{"Builds", "ready"})
+	hidden := msg
+	hidden.IsIdLoaded = true
+	checkPreview(hidden, nil)
+	regular := msg
+	regular.FromWebhook = ""
+	checkPreview(regular, &preview{"@owner", "ready"})
+	for _, override := range []string{"", "  "} {
+		disabled := msg
+		disabled.OverrideUsername = override
+		disabled.SenderName = "@owner"
+		checkPreview(disabled, &preview{"@owner", "ready"})
+	}
+	msg.ChannelType = model.ChannelTypeOpen
+	msg.ChannelName, msg.Message = "Releases", "Builds: ready"
+	checkPreview(msg, &preview{"Releases", "Builds: ready"})
+}
