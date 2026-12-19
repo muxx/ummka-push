@@ -33,7 +33,8 @@ func (a *fakeAPI) KVGet(key string) ([]byte, *model.AppError) {
 func (a *fakeAPI) KVCompareAndSet(key string, old, next []byte) (bool, *model.AppError) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !bytes.Equal(a.records[key], old) {
+	// Model a store reporting no affected rows for identical writes.
+	if bytes.Equal(old, next) || !bytes.Equal(a.records[key], old) {
 		return false, nil
 	}
 	a.records[key] = next
@@ -102,8 +103,8 @@ func TestRegistrations(t *testing.T) {
 	}
 	old := d[first.Id]
 	put(first, "one")
-	if read()[first.Id] != old {
-		t.Fatal("repeat changed registration")
+	if read()[first.Id] != old || !p.owns(old) {
+		t.Fatal("repeat changed registration or lost ownership")
 	}
 	put(first, "new")
 	if err := p.retire("owner", first.Id, old); err != nil || read()[first.Id].Token != "new" {
@@ -185,5 +186,29 @@ func TestRegistrationConfirmsNoOpOnWriter(t *testing.T) {
 	p.SetAPI(&staleRead{fakeAPI: api, remaining: 20})
 	if err := p.register(s, ""); err == nil {
 		t.Fatal("acknowledged DELETE despite persistent replica lag")
+	}
+}
+
+type handoffDuringPut struct{ *fakeAPI }
+
+func (a handoffDuringPut) KVCompareAndSet(key string, old, next []byte) (bool, *model.AppError) {
+	ok, err := a.fakeAPI.KVCompareAndSet(key, old, next)
+	if ok && strings.HasPrefix(key, "devices:") {
+		a.mu.Lock()
+		a.records[bindingKey("phone")] = []byte("different-owner")
+		a.mu.Unlock()
+	}
+	return ok, err
+}
+
+func TestRepeatDetectsConcurrentHandoff(t *testing.T) {
+	p, api := fixture()
+	s := api.sessions["login"]
+	if err := p.register(s, "phone"); err != nil {
+		t.Fatal(err)
+	}
+	p.SetAPI(handoffDuringPut{api})
+	if err := p.register(s, "phone"); err == nil {
+		t.Fatal("acknowledged registration after token changed owners")
 	}
 }

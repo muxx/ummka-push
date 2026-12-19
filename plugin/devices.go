@@ -138,13 +138,22 @@ func (p *pushPlugin) register(s *model.Session, token string) error {
 	if removed.Token != token {
 		p.release(removed)
 	}
-	if token != "" {
-		// Publish only after saving the session. A concurrent takeover or
-		// failed write leaves the staged registration unable to send.
-		ok, appErr := p.API.KVCompareAndSet(bindingKey(token), previous, []byte(next.Binding))
-		if appErr != nil || !ok {
+	if token == "" {
+		return nil
+	}
+	if next.Binding == string(previous) {
+		// A repeated PUT must still detect a concurrent handoff. Avoid
+		// asking the SQL driver to update a marker to its current value.
+		if !p.owns(next) {
 			return errStorage
 		}
+		return nil
+	}
+	// Publish only after saving the session. A concurrent takeover or
+	// failed write leaves the staged registration unable to send.
+	ok, appErr := p.API.KVCompareAndSet(bindingKey(token), previous, []byte(next.Binding))
+	if appErr != nil || !ok {
+		return errStorage
 	}
 	return nil
 }
