@@ -113,7 +113,7 @@ func TestServiceBoundary(t *testing.T) {
 			w.Header().Set("Retry-After", "15")
 			w.WriteHeader(tc.code)
 		}))
-		status, delay := send(t.Context(), testConfig(srv.URL), event{ID: "opaque", postID: testPostID}, device{Token: "phone", Binding: "hidden"})
+		status, delay := send(t.Context(), testConfig(srv.URL), event{ID: "opaque", postID: testPostID}, device{installation: android("phone"), Binding: "hidden"})
 		srv.Close()
 		if status != tc.want || delay != tc.delay {
 			t.Errorf("%d returned %d and %v", tc.code, status, delay)
@@ -137,7 +137,7 @@ func TestRetryRechecksRegistration(t *testing.T) {
 	p.config.Store(testConfig(srv.URL))
 	s := api.sessions["login"]
 	before := time.Now().Add(-time.Second)
-	if _, err := p.register(s, "old"); err != nil {
+	if _, err := p.register(s, android("old")); err != nil {
 		t.Fatal(err)
 	}
 	p.dispatch(t.Context(), event{user: s.UserId, created: before})
@@ -145,7 +145,7 @@ func TestRetryRechecksRegistration(t *testing.T) {
 		t.Fatal("sent earlier message to a new login")
 	}
 	p.dispatch(t.Context(), event{user: s.UserId, created: time.Now()})
-	if _, err := p.register(s, "replacement"); err != nil {
+	if _, err := p.register(s, android("replacement")); err != nil {
 		t.Fatal(err)
 	}
 	p.workers.Wait()
@@ -164,7 +164,7 @@ func TestStopCancelsBackoff(t *testing.T) {
 	}))
 	defer srv.Close()
 	p.config.Store(testConfig(srv.URL))
-	if _, err := p.register(api.sessions["login"], "phone"); err != nil {
+	if _, err := p.register(api.sessions["login"], android("phone")); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.OnActivate(); err != nil {
@@ -199,7 +199,7 @@ func TestUnavailableSessionIsNotDeleted(t *testing.T) {
 	p.SetAPI(unavailableSessions{api})
 	p.config.Store(testConfig("https://example.invalid"))
 	s := api.sessions["login"]
-	if _, err := p.register(s, "phone"); err != nil {
+	if _, err := p.register(s, android("phone")); err != nil {
 		t.Fatal(err)
 	}
 	p.dispatch(t.Context(), event{user: s.UserId, created: time.Now()})
@@ -221,7 +221,7 @@ func TestEscapedPreviewFallsBackToGeneric(t *testing.T) {
 	}))
 	defer srv.Close()
 	e := event{ID: "abcdefghijklmnop", postID: testPostID, preview: &preview{"Channel", strings.Repeat("&", 1500)}}
-	if status, _ := send(t.Context(), testConfig(srv.URL), e, device{Token: "phone", Binding: "hidden"}); status != 204 {
+	if status, _ := send(t.Context(), testConfig(srv.URL), e, device{installation: android("phone"), Binding: "hidden"}); status != 204 {
 		t.Fatalf("delivery returned %d", status)
 	}
 }
@@ -241,7 +241,7 @@ func TestBothRetriesShareOneSlot(t *testing.T) {
 	defer srv.Close()
 	p.config.Store(testConfig(srv.URL))
 	s := api.sessions["login"]
-	if _, err := p.register(s, "phone"); err != nil {
+	if _, err := p.register(s, android("phone")); err != nil {
 		t.Fatal(err)
 	}
 	p.dispatch(t.Context(), event{user: s.UserId, created: time.Now()})
@@ -297,7 +297,7 @@ func TestGoneRetiresDevice(t *testing.T) {
 	defer srv.Close()
 	p.config.Store(testConfig(srv.URL))
 	s := api.sessions["login"]
-	if _, err := p.register(s, "phone"); err != nil {
+	if _, err := p.register(s, android("phone")); err != nil {
 		t.Fatal(err)
 	}
 	// Dispatch processes a terminal response and its CAS synchronously.
@@ -332,11 +332,11 @@ func TestRegistrationChangesDuringSessionCheck(t *testing.T) {
 		p, api := fixture()
 		s := api.sessions["login"]
 		p.config.Store(testConfig(srv.URL))
-		if _, err := p.register(s, "original"); err != nil {
+		if _, err := p.register(s, android("original")); err != nil {
 			t.Fatal(err)
 		}
 		p.SetAPI(sessionLookup{api, func() {
-			if _, err := p.register(s, replacement); err != nil {
+			if _, err := p.register(s, android(replacement)); err != nil {
 				t.Fatal(err)
 			}
 		}})
@@ -354,7 +354,7 @@ func TestRetryExpiresDuringSessionCheck(t *testing.T) {
 		p, api := fixture()
 		s := api.sessions["login"]
 		p.config.Store(testConfig(srv.URL))
-		if _, err := p.register(s, "phone"); err != nil {
+		if _, err := p.register(s, android("phone")); err != nil {
 			t.Fatal(err)
 		}
 		d, _, err := p.load(s.UserId)
@@ -394,7 +394,7 @@ func TestAccountHandoffStopsPendingAndNewDeliveries(t *testing.T) {
 	p.config.Store(testConfig(srv.URL))
 	put := func(s *model.Session) device {
 		t.Helper()
-		if _, err := p.register(s, "phone"); err != nil {
+		if _, err := p.register(s, android("phone")); err != nil {
 			t.Fatal(err)
 		}
 		d, _, err := p.load(s.UserId)
@@ -419,7 +419,18 @@ func TestAccountHandoffStopsPendingAndNewDeliveries(t *testing.T) {
 		t.Fatal("new login could not deliver")
 	}
 	again := put(first)
-	if _, err := p.register(second, ""); err != nil || !p.owns(again) || p.owns(old) || p.owns(current) {
+	if _, err := p.register(second, installation{}); err != nil || !p.owns(again) || p.owns(old) || p.owns(current) {
 		t.Fatal("stale logout or retry crossed the handoff")
+	}
+}
+
+func TestUnsupportedPlatformNeverReachesRelay(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected delivery") }))
+	defer srv.Close()
+	for _, platform := range []string{"", "ios", "../android"} {
+		d := device{installation: installation{Platform: platform, Token: "phone"}, Binding: "hidden"}
+		if status, _ := send(t.Context(), testConfig(srv.URL), event{ID: "opaque", postID: testPostID}, d); status != http.StatusBadRequest {
+			t.Fatal("unsupported platform accepted")
+		}
 	}
 }

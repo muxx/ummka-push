@@ -210,6 +210,10 @@ func (p *pushPlugin) removeRejected(user, id string, d device) {
 var client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func send(ctx context.Context, c *configuration, e event, d device) (int, time.Duration) {
+	route := d.route()
+	if route == "" {
+		return http.StatusBadRequest, 0
+	}
 	data := struct {
 		Token          string   `json:"token"`
 		EventID        string   `json:"event_id"`
@@ -226,7 +230,7 @@ func send(ctx context.Context, c *configuration, e event, d device) (int, time.D
 	if err != nil || len(payload) > 8192 {
 		return http.StatusBadRequest, 0
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.ServiceURL+"/v1/android", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.ServiceURL+route, bytes.NewReader(payload))
 	if err != nil {
 		return http.StatusBadRequest, 0
 	}

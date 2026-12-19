@@ -24,7 +24,18 @@ type pushPlugin struct {
 	dropped atomic.Uint64
 }
 
-var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9_:.\-]+$`)
+var fcmToken = regexp.MustCompile(`^[A-Za-z0-9_:.\-]+$`)
+
+// Resolve only configured platforms. Never use client input as a URL path.
+func (i installation) route() string {
+	switch i.Platform {
+	case "android":
+		if len(i.Token) <= 4096 && fcmToken.MatchString(i.Token) {
+			return "/v1/android"
+		}
+	}
+	return ""
+}
 
 func (p *pushPlugin) session(user, id string) (*model.Session, int) {
 	if user == "" || id == "" {
@@ -56,20 +67,17 @@ func (p *pushPlugin) ServeHTTP(c *plugin.Context, w http.ResponseWriter, r *http
 		w.WriteHeader(status)
 		return
 	}
-	var body struct {
-		Platform string `json:"platform"`
-		Token    string `json:"token"`
-	}
+	var target installation
 	if r.Method == http.MethodPut {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF ||
-			body.Platform != "android" || len(body.Token) > 4096 || !tokenPattern.MatchString(body.Token) {
+		if dec.Decode(&target) != nil || dec.Decode(new(any)) != io.EOF ||
+			target.route() == "" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 	}
-	registration, err := p.register(s, body.Token)
+	registration, err := p.register(s, target)
 	if err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return

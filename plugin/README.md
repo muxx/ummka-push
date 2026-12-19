@@ -10,7 +10,7 @@ Run `make bundle` at the repository root. Upload `build/plugin.tar.gz` in the Ma
 
 Use the current Mattermost login at `/plugins/app.ummka.push/v1/device`.
 
-- `PUT` with JSON `{"platform":"android","token":"<FCM token>"}` registers or replaces this session's token. Repeat on token rotation. A token belongs to one login per Mattermost server.
+- `PUT` with JSON `{"platform":"android","token":"<FCM token>"}` registers or replaces this session's installation. Repeat on token rotation. The platform and token together identify an installation. Each installation belongs to one login per Mattermost server. Only `android` is enabled.
 - `DELETE` without a body removes this session's registration. Call before logout.
 
 Both return 204 on success, including repeats. PUT returns the opaque `Ummka-Push-Registration` header (64 lowercase hex characters). Map it to the current login locally. Repeating the same binding keeps the ID. Rotation or handoff changes it. Ignore notifications for unknown registrations. Errors include 400 for invalid input, 401 for a missing or invalid login and 503 for unavailable session or registration storage. The plugin keeps the 64 most recent distinct registrations per user in Mattermost's plugin KV store. A new login at capacity replaces the oldest registration, even if still active. The official device ID stays untouched.
