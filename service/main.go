@@ -77,7 +77,11 @@ const refreshTimeout = 10 * time.Second
 
 func googleClient() (*http.Client, error) {
 	creds, err := credentials.DetectDefault(&credentials.DetectOptions{
-		Scopes: []string{scope}, DisableAsyncRefresh: true, Client: &http.Client{Timeout: refreshTimeout},
+		Scopes:              []string{scope},
+		DisableAsyncRefresh: true,
+		Client:              &http.Client{Timeout: refreshTimeout},
+		// SDK debug logging includes metadata token responses.
+		Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		return nil, err

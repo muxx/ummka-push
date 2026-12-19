@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -134,5 +136,54 @@ func TestMetadataRefreshDeadline(t *testing.T) {
 	case <-started:
 	default:
 		t.Fatal("metadata service never called")
+	}
+}
+
+func TestMetadataAuthorizationWithoutLogging(t *testing.T) {
+	log, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stderr
+	os.Stderr = log
+	defer func() { os.Stderr = original; _ = log.Close() }()
+	t.Setenv("GOOGLE_SDK_GO_LOGGING_LEVEL", "debug")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"synthetic-metadata-token","expires_in":3600,"token_type":"Bearer"}`)
+	}))
+	defer metadata.Close()
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(metadata.URL, "http://"))
+	client, err := googleClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer synthetic-metadata-token" {
+			t.Error("wrong bearer header")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer target.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 204 || req.Header.Get("Authorization") != "" {
+		t.Fatal("unexpected response or mutated caller headers")
+	}
+	data, err := os.ReadFile(log.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "synthetic-metadata-token") {
+		t.Fatal("ADC token appeared in the debug log")
 	}
 }
