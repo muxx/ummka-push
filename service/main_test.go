@@ -130,3 +130,30 @@ func TestApprovedPreview(t *testing.T) {
 		t.Fatal("oversized UTF-8 preview accepted")
 	}
 }
+
+func TestDestination(t *testing.T) {
+	const post = "abcdefghijklmnopqrstuvwxyz"
+	registration := strings.Repeat("a", 64)
+	for _, pair := range [][2]string{{post, ""}, {"", registration}, {post, strings.Repeat("x", 64)}, {"https://example.org", registration}} {
+		if (delivery{Token: "device", EventID: "abcdefghijklmnop", PostID: pair[0], RegistrationID: pair[1]}).valid() {
+			t.Fatal("invalid destination accepted")
+		}
+	}
+	var payload struct {
+		Message struct{ Data map[string]string }
+	}
+	client := &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"name":"ok"}`))}, nil
+	})}
+	d := delivery{Token: "device", EventID: "abcdefghijklmnop", PostID: post, RegistrationID: registration}
+	if !d.valid() || fcm(client, "ummka-app")(t.Context(), d).status != 204 {
+		t.Fatal("valid destination rejected")
+	}
+	data := payload.Message.Data
+	if len(data) != 4 || data["registration_id"] != registration || data["post_id"] != post || data["type"] != "message" || data["event_id"] != d.EventID {
+		t.Fatal("invalid ID-only payload")
+	}
+}

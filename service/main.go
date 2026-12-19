@@ -21,8 +21,10 @@ import (
 const scope = "https://www.googleapis.com/auth/firebase.messaging"
 
 var (
-	projectID = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
-	eventID   = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,128}$`)
+	projectID      = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+	postID         = regexp.MustCompile(`^[a-zA-Z0-9]{26}$`)
+	registrationID = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	eventID        = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,128}$`)
 )
 
 // Preview must come from Mattermost's permitted push content, never a raw post.
@@ -32,14 +34,22 @@ type preview struct {
 }
 
 type delivery struct {
-	Preview *preview `json:"preview,omitempty"`
-	Token   string   `json:"token"`
-	EventID string   `json:"event_id"`
+	Preview        *preview `json:"preview,omitempty"`
+	Token          string   `json:"token"`
+	EventID        string   `json:"event_id"`
+	PostID         string   `json:"post_id,omitempty"`
+	RegistrationID string   `json:"registration_id,omitempty"`
 }
 
 func (d delivery) valid() bool {
 	if !eventID.MatchString(d.EventID) || d.Token == "" || len(d.Token) > 4096 || strings.ContainsAny(d.Token, " \r\n\t") {
 		return false
+	}
+	// Older plugins send no destination. Never forward a partial route.
+	if d.PostID != "" || d.RegistrationID != "" {
+		if !postID.MatchString(d.PostID) || !registrationID.MatchString(d.RegistrationID) {
+			return false
+		}
 	}
 	// Leave room for FCM data keys and the envelope under its 4 KiB limit.
 	p := d.Preview

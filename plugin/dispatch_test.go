@@ -13,6 +13,8 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
+const testPostID = "abcdefghijklmnopqrstuvwxyz"
+
 func testConfig(base string) *configuration {
 	return &configuration{ServiceURL: base, Secret: strings.Repeat("x", 32)}
 }
@@ -36,7 +38,7 @@ func TestDeliveryConfiguration(t *testing.T) {
 func TestNotificationDecision(t *testing.T) {
 	p, _ := fixture()
 	p.jobs = make(chan event, 1)
-	msg := model.PushNotification{PostId: "post", Type: model.PushTypeMessage, Message: "server preview", ChannelName: "Team"}
+	msg := model.PushNotification{PostId: testPostID, Type: model.PushTypeMessage, Message: "server preview", ChannelName: "Team"}
 	original := msg
 	notify := func(m *model.PushNotification, user string) {
 		t.Helper()
@@ -75,7 +77,7 @@ func TestNotificationDecision(t *testing.T) {
 	msg.IsIdLoaded = true
 	notify(&msg, "owner")
 	second := <-p.jobs
-	if second.preview != nil || second.ID != first.ID {
+	if second.postID != testPostID || second.preview != nil || second.ID != first.ID {
 		t.Fatal("ID-only message exposed text or changed identity")
 	}
 	notify(&msg, "other")
@@ -103,14 +105,15 @@ func TestServiceBoundary(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var data map[string]any
 			if r.Method != "POST" || r.URL.Path != "/v1/android" || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("x", 32) ||
-				json.NewDecoder(r.Body).Decode(&data) != nil || len(data) != 2 || data["event_id"] != "opaque" || data["token"] != "phone" {
+				json.NewDecoder(r.Body).Decode(&data) != nil || len(data) != 4 || data["post_id"] != testPostID || data["registration_id"] != (device{Binding: "hidden"}).registrationID() ||
+				data["event_id"] != "opaque" || data["token"] != "phone" {
 				t.Error("unexpected request")
 			}
 			w.Header().Set("Location", destination.URL)
 			w.Header().Set("Retry-After", "15")
 			w.WriteHeader(tc.code)
 		}))
-		status, delay := send(t.Context(), testConfig(srv.URL), event{ID: "opaque"}, "phone")
+		status, delay := send(t.Context(), testConfig(srv.URL), event{ID: "opaque", postID: testPostID}, device{Token: "phone", Binding: "hidden"})
 		srv.Close()
 		if status != tc.want || delay != tc.delay {
 			t.Errorf("%d returned %d and %v", tc.code, status, delay)
@@ -134,7 +137,7 @@ func TestRetryRechecksRegistration(t *testing.T) {
 	p.config.Store(testConfig(srv.URL))
 	s := api.sessions["login"]
 	before := time.Now().Add(-time.Second)
-	if err := p.register(s, "old"); err != nil {
+	if _, err := p.register(s, "old"); err != nil {
 		t.Fatal(err)
 	}
 	p.dispatch(t.Context(), event{user: s.UserId, created: before})
@@ -142,7 +145,7 @@ func TestRetryRechecksRegistration(t *testing.T) {
 		t.Fatal("sent earlier message to a new login")
 	}
 	p.dispatch(t.Context(), event{user: s.UserId, created: time.Now()})
-	if err := p.register(s, "replacement"); err != nil {
+	if _, err := p.register(s, "replacement"); err != nil {
 		t.Fatal(err)
 	}
 	p.workers.Wait()
@@ -161,13 +164,13 @@ func TestStopCancelsBackoff(t *testing.T) {
 	}))
 	defer srv.Close()
 	p.config.Store(testConfig(srv.URL))
-	if err := p.register(api.sessions["login"], "phone"); err != nil {
+	if _, err := p.register(api.sessions["login"], "phone"); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.OnActivate(); err != nil {
 		t.Fatal(err)
 	}
-	p.NotificationWillBePushed(&model.PushNotification{PostId: "post", Type: model.PushTypeMessage}, "owner")
+	p.NotificationWillBePushed(&model.PushNotification{PostId: testPostID, Type: model.PushTypeMessage}, "owner")
 	select {
 	case <-received:
 	case <-time.After(3 * time.Second):
@@ -196,7 +199,7 @@ func TestUnavailableSessionIsNotDeleted(t *testing.T) {
 	p.SetAPI(unavailableSessions{api})
 	p.config.Store(testConfig("https://example.invalid"))
 	s := api.sessions["login"]
-	if err := p.register(s, "phone"); err != nil {
+	if _, err := p.register(s, "phone"); err != nil {
 		t.Fatal(err)
 	}
 	p.dispatch(t.Context(), event{user: s.UserId, created: time.Now()})
@@ -210,14 +213,15 @@ func TestEscapedPreviewFallsBackToGeneric(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var data map[string]string
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&data) != nil ||
-			len(data) != 2 || data["token"] != "phone" || data["event_id"] != "abcdefghijklmnop" {
+			len(data) != 4 || data["post_id"] != testPostID || data["registration_id"] != (device{Binding: "hidden"}).registrationID() ||
+			data["token"] != "phone" || data["event_id"] != "abcdefghijklmnop" {
 			t.Error("oversized request did not fall back to the same generic event")
 		}
 		w.WriteHeader(204)
 	}))
 	defer srv.Close()
-	e := event{ID: "abcdefghijklmnop", preview: &preview{"Channel", strings.Repeat("&", 1500)}}
-	if status, _ := send(t.Context(), testConfig(srv.URL), e, "phone"); status != 204 {
+	e := event{ID: "abcdefghijklmnop", postID: testPostID, preview: &preview{"Channel", strings.Repeat("&", 1500)}}
+	if status, _ := send(t.Context(), testConfig(srv.URL), e, device{Token: "phone", Binding: "hidden"}); status != 204 {
 		t.Fatalf("delivery returned %d", status)
 	}
 }
@@ -237,7 +241,7 @@ func TestBothRetriesShareOneSlot(t *testing.T) {
 	defer srv.Close()
 	p.config.Store(testConfig(srv.URL))
 	s := api.sessions["login"]
-	if err := p.register(s, "phone"); err != nil {
+	if _, err := p.register(s, "phone"); err != nil {
 		t.Fatal(err)
 	}
 	p.dispatch(t.Context(), event{user: s.UserId, created: time.Now()})
@@ -252,7 +256,7 @@ func TestWebhookPreview(t *testing.T) {
 	p.config.Store(testConfig("https://example.org"))
 	p.jobs = make(chan event, 1)
 	msg := model.PushNotification{
-		Type: model.PushTypeMessage, PostId: "post", ChannelName: "@owner", ChannelType: model.ChannelTypeDirect,
+		Type: model.PushTypeMessage, PostId: testPostID, ChannelName: "@owner", ChannelType: model.ChannelTypeDirect,
 		SenderName: "Builds", Message: "ready", FromWebhook: "true", OverrideUsername: " Builds ",
 		OverrideIconURL: "https://example.invalid/icon.png", SenderId: "owner",
 	}
@@ -293,7 +297,7 @@ func TestGoneRetiresDevice(t *testing.T) {
 	defer srv.Close()
 	p.config.Store(testConfig(srv.URL))
 	s := api.sessions["login"]
-	if err := p.register(s, "phone"); err != nil {
+	if _, err := p.register(s, "phone"); err != nil {
 		t.Fatal(err)
 	}
 	// Dispatch processes a terminal response and its CAS synchronously.
@@ -328,11 +332,11 @@ func TestRegistrationChangesDuringSessionCheck(t *testing.T) {
 		p, api := fixture()
 		s := api.sessions["login"]
 		p.config.Store(testConfig(srv.URL))
-		if err := p.register(s, "original"); err != nil {
+		if _, err := p.register(s, "original"); err != nil {
 			t.Fatal(err)
 		}
 		p.SetAPI(sessionLookup{api, func() {
-			if err := p.register(s, replacement); err != nil {
+			if _, err := p.register(s, replacement); err != nil {
 				t.Fatal(err)
 			}
 		}})
@@ -350,7 +354,7 @@ func TestRetryExpiresDuringSessionCheck(t *testing.T) {
 		p, api := fixture()
 		s := api.sessions["login"]
 		p.config.Store(testConfig(srv.URL))
-		if err := p.register(s, "phone"); err != nil {
+		if _, err := p.register(s, "phone"); err != nil {
 			t.Fatal(err)
 		}
 		d, _, err := p.load(s.UserId)
@@ -390,7 +394,7 @@ func TestAccountHandoffStopsPendingAndNewDeliveries(t *testing.T) {
 	p.config.Store(testConfig(srv.URL))
 	put := func(s *model.Session) device {
 		t.Helper()
-		if err := p.register(s, "phone"); err != nil {
+		if _, err := p.register(s, "phone"); err != nil {
 			t.Fatal(err)
 		}
 		d, _, err := p.load(s.UserId)
@@ -415,7 +419,7 @@ func TestAccountHandoffStopsPendingAndNewDeliveries(t *testing.T) {
 		t.Fatal("new login could not deliver")
 	}
 	again := put(first)
-	if err := p.register(second, ""); err != nil || !p.owns(again) || p.owns(old) || p.owns(current) {
+	if _, err := p.register(second, ""); err != nil || !p.owns(again) || p.owns(old) || p.owns(current) {
 		t.Fatal("stale logout or retry crossed the handoff")
 	}
 }

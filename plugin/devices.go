@@ -92,13 +92,19 @@ func (p *pushPlugin) release(d device) {
 	}
 }
 
-func (p *pushPlugin) register(s *model.Session, token string) error {
+// Keep the internal ownership marker out of client and provider payloads.
+func (d device) registrationID() string {
+	sum := sha256.Sum256([]byte("ummka-push:" + d.Binding))
+	return hex.EncodeToString(sum[:])
+}
+
+func (p *pushPlugin) register(s *model.Session, token string) (string, error) {
 	var previous []byte
 	if token != "" {
 		var err *model.AppError
 		previous, err = p.API.KVGet(bindingKey(token))
 		if err != nil {
-			return errStorage
+			return "", errStorage
 		}
 	}
 	var next, removed device
@@ -133,29 +139,29 @@ func (p *pushPlugin) register(s *model.Session, token string) error {
 		d[s.Id] = next
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	if removed.Token != token {
 		p.release(removed)
 	}
 	if token == "" {
-		return nil
+		return "", nil
 	}
 	if next.Binding == string(previous) {
 		// A repeated PUT must still detect a concurrent handoff. Avoid
 		// asking the SQL driver to update a marker to its current value.
 		if !p.owns(next) {
-			return errStorage
+			return "", errStorage
 		}
-		return nil
+		return next.registrationID(), nil
 	}
 	// Publish only after saving the session. A concurrent takeover or
 	// failed write leaves the staged registration unable to send.
 	ok, appErr := p.API.KVCompareAndSet(bindingKey(token), previous, []byte(next.Binding))
 	if appErr != nil || !ok {
-		return errStorage
+		return "", errStorage
 	}
-	return nil
+	return next.registrationID(), nil
 }
 
 // A delayed rejection must not delete a replacement or a later re-registration.

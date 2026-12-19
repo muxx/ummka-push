@@ -22,6 +22,10 @@ func fcm(client *http.Client, project string) func(context.Context, delivery) re
 	path := "/v1/projects/" + project + "/messages:send"
 	return func(ctx context.Context, d delivery) result {
 		data := map[string]string{"type": "message", "event_id": d.EventID}
+		if d.PostID != "" {
+			data["registration_id"] = d.RegistrationID
+			data["post_id"] = d.PostID
+		}
 		if d.Preview != nil {
 			data["preview_title"] = d.Preview.Title
 			data["preview_body"] = d.Preview.Body

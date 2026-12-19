@@ -55,6 +55,7 @@ type preview struct {
 
 type event struct {
 	user    string
+	postID  string
 	created time.Time
 	ID      string
 	preview *preview
@@ -94,11 +95,11 @@ func (p *pushPlugin) NotificationWillBePushed(msg *model.PushNotification, userI
 	if msg == nil || msg.Type != model.PushTypeMessage || msg.SubType != "" || msg.Transport != model.PushTransportStandard {
 		return nil, ""
 	}
-	if msg.PostId == "" || userID == "" || p.config.Load() == nil {
+	if !model.IsValidId(msg.PostId) || userID == "" || p.config.Load() == nil {
 		return nil, ""
 	}
 	sum := sha256.Sum256([]byte(userID + ":" + msg.PostId))
-	e := event{user: userID, created: time.Now(), ID: hex.EncodeToString(sum[:])}
+	e := event{user: userID, postID: msg.PostId, created: time.Now(), ID: hex.EncodeToString(sum[:])}
 	// Only copy content already prepared by Mattermost for the push provider.
 	title := msg.ChannelName
 	// In a DM, ChannelName identifies the webhook owner. Mattermost
@@ -161,7 +162,7 @@ func (p *pushPlugin) deliver(ctx context.Context, e event, id string, d device, 
 		return
 	}
 	attemptCtx, cancel := context.WithDeadline(ctx, e.created.Add(maxAge))
-	status, delay := send(attemptCtx, c, e, d.Token)
+	status, delay := send(attemptCtx, c, e, d)
 	cancel()
 	switch status {
 	case http.StatusNoContent:
@@ -208,12 +209,14 @@ func (p *pushPlugin) removeRejected(user, id string, d device) {
 
 var client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-func send(ctx context.Context, c *configuration, e event, token string) (int, time.Duration) {
+func send(ctx context.Context, c *configuration, e event, d device) (int, time.Duration) {
 	data := struct {
-		Token   string   `json:"token"`
-		EventID string   `json:"event_id"`
-		Preview *preview `json:"preview,omitempty"`
-	}{token, e.ID, e.preview}
+		Token          string   `json:"token"`
+		EventID        string   `json:"event_id"`
+		PostID         string   `json:"post_id"`
+		RegistrationID string   `json:"registration_id"`
+		Preview        *preview `json:"preview,omitempty"`
+	}{d.Token, e.ID, e.postID, d.registrationID(), e.preview}
 	payload, err := json.Marshal(data)
 	// JSON escaping can exceed the service limit even for a short preview.
 	if len(payload) > 8192 && data.Preview != nil {

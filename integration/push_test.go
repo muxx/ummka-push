@@ -84,7 +84,7 @@ func TestPush(t *testing.T) {
 	}
 	ctx := t.Context()
 	device := rand.Text()
-	relay := &receiver{secret: rand.Text() + rand.Text(), requests: map[string][]string{}, titles: map[string]string{}, t: t}
+	relay := &receiver{secret: rand.Text() + rand.Text(), requests: map[string][]string{}, bindings: map[string]binding{}, titles: map[string]string{}, t: t}
 	official := proxy(t, device, relay)
 	sender, author, _ := login(t, "author")
 	bundle, err := os.Open("/probe/plugin.tar.gz")
@@ -130,7 +130,7 @@ func TestPush(t *testing.T) {
 	}
 
 	endpoint := server + "/plugins/" + manifest.Id + "/v1/device"
-	register := func(c *model.Client4, token string) {
+	register := func(c *model.Client4, token string) string {
 		t.Helper()
 		data := `{"platform":"android","token":"` + token + `"}`
 		method := http.MethodPut
@@ -144,6 +144,24 @@ func TestPush(t *testing.T) {
 		if resp.StatusCode != 204 {
 			t.Fatalf("device status %d", resp.StatusCode)
 		}
+		id := resp.Header.Get("Ummka-Push-Registration")
+		if token == "" {
+			if id != "" {
+				t.Fatal("DELETE returned a registration")
+			}
+			return ""
+		}
+		if _, err := hex.DecodeString(id); err != nil || len(id) != 64 {
+			t.Fatal("missing or invalid registration")
+		}
+		owner := user.Id
+		if c == sender {
+			owner = author.Id
+		}
+		relay.mu.Lock()
+		relay.bindings[token] = binding{owner, id}
+		relay.mu.Unlock()
+		return id
 	}
 	unauth := model.NewAPIv4Client(server)
 	resp, _ := unauth.DoAPIRequestReader(ctx, http.MethodPut, endpoint, "application/json", strings.NewReader(`{"platform":"android","token":"fake"}`), map[string]string{"Mattermost-User-Id": user.Id})
@@ -151,9 +169,11 @@ func TestPush(t *testing.T) {
 		t.Fatal("untrusted request not rejected with 401")
 	}
 	check(t, resp.Body.Close())
-	register(recipient, "phone")
-	register(recipient, "phone")
-	register(sender, "author-phone")
+	phone := register(recipient, "phone")
+	if register(recipient, "phone") != phone {
+		t.Fatal("repeat changed the registration")
+	}
+	authorPhone := register(sender, "author-phone")
 	observed := func(post string) int { return len(relay.tokens(user.Id, post)) }
 	type expectation struct {
 		name, id     string
@@ -338,7 +358,9 @@ func TestPush(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	// The same installation changes accounts while the old login is valid.
-	register(recipient, "author-phone")
+	if id := register(recipient, "author-phone"); id == authorPhone || id == phone {
+		t.Fatal("handoff reused an old registration")
+	}
 	previous, _, err := recipient.CreatePost(ctx, &model.Post{ChannelId: dm.Id, Message: "previous account"})
 	check(t, err)
 	moved := post("account handoff", dm.Id, "", "new account", 1, 0)
@@ -362,7 +384,10 @@ func TestPush(t *testing.T) {
 	}
 }
 
+type binding struct{ user, id string }
+
 type receiver struct {
+	bindings map[string]binding
 	t        *testing.T
 	secret   string
 	mu       sync.Mutex
@@ -373,9 +398,11 @@ type receiver struct {
 
 func (s *receiver) handle(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Token   string                        `json:"token"`
-		ID      string                        `json:"event_id"`
-		Preview *struct{ Title, Body string } `json:"preview"`
+		Token          string                        `json:"token"`
+		ID             string                        `json:"event_id"`
+		RegistrationID string                        `json:"registration_id"`
+		PostID         string                        `json:"post_id"`
+		Preview        *struct{ Title, Body string } `json:"preview"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	dec.DisallowUnknownFields()
@@ -385,6 +412,10 @@ func (s *receiver) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
+	b, ok := s.bindings[req.Token]
+	if !ok || b.id != req.RegistrationID || eventID(b.user, req.PostID) != req.ID {
+		s.t.Error("delivery does not match the registered installation and post")
+	}
 	s.requests[req.ID] = append(s.requests[req.ID], req.Token)
 	if req.Preview != nil {
 		s.titles[req.ID] = req.Preview.Title

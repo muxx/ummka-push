@@ -82,7 +82,7 @@ func TestRegistrations(t *testing.T) {
 	first := a.sessions["login"]
 	second := &model.Session{Id: "second", UserId: "owner"}
 	put := func(s *model.Session, token string) {
-		if err := p.register(s, token); err != nil {
+		if _, err := p.register(s, token); err != nil {
 			t.Error(err)
 		}
 	}
@@ -132,7 +132,7 @@ func TestNewLoginAfterRevocations(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.register(s, "new"); err != nil {
+	if _, err := p.register(s, "new"); err != nil {
 		t.Fatal(err)
 	}
 	d, _, err := p.load(s.UserId)
@@ -158,7 +158,7 @@ func (a *staleRead) KVGet(key string) ([]byte, *model.AppError) {
 func TestRegistrationConfirmsNoOpOnWriter(t *testing.T) {
 	p, api := fixture()
 	s := api.sessions["login"]
-	if err := p.register(s, "first"); err != nil {
+	if _, err := p.register(s, "first"); err != nil {
 		t.Fatal(err)
 	}
 	_, first, err := p.load(s.UserId)
@@ -167,7 +167,7 @@ func TestRegistrationConfirmsNoOpOnWriter(t *testing.T) {
 	}
 	// The replica still has no row after the first PUT.
 	p.SetAPI(&staleRead{fakeAPI: api, remaining: 1})
-	if err := p.register(s, ""); err != nil {
+	if _, err := p.register(s, ""); err != nil {
 		t.Fatal(err)
 	}
 	d, _, err := p.load(s.UserId)
@@ -176,7 +176,7 @@ func TestRegistrationConfirmsNoOpOnWriter(t *testing.T) {
 	}
 	// The replica still shows the original token after DELETE.
 	p.SetAPI(&staleRead{fakeAPI: api, value: first, remaining: 1})
-	if err := p.register(s, "first"); err != nil {
+	if _, err := p.register(s, "first"); err != nil {
 		t.Fatal(err)
 	}
 	d, _, err = p.load(s.UserId)
@@ -184,7 +184,7 @@ func TestRegistrationConfirmsNoOpOnWriter(t *testing.T) {
 		t.Fatal("PUT incorrectly trusted a stale registration")
 	}
 	p.SetAPI(&staleRead{fakeAPI: api, remaining: 20})
-	if err := p.register(s, ""); err == nil {
+	if _, err := p.register(s, ""); err == nil {
 		t.Fatal("acknowledged DELETE despite persistent replica lag")
 	}
 }
@@ -204,11 +204,11 @@ func (a handoffDuringPut) KVCompareAndSet(key string, old, next []byte) (bool, *
 func TestRepeatDetectsConcurrentHandoff(t *testing.T) {
 	p, api := fixture()
 	s := api.sessions["login"]
-	if err := p.register(s, "phone"); err != nil {
+	if _, err := p.register(s, "phone"); err != nil {
 		t.Fatal(err)
 	}
 	p.SetAPI(handoffDuringPut{api})
-	if err := p.register(s, "phone"); err == nil {
+	if _, err := p.register(s, "phone"); err == nil {
 		t.Fatal("acknowledged registration after token changed owners")
 	}
 }
