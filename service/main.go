@@ -17,8 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/oauth2"
-	"golang.org/x/oauth2/google"
+	"cloud.google.com/go/auth"
+	"cloud.google.com/go/auth/credentials"
 )
 
 const scope = "https://www.googleapis.com/auth/firebase.messaging"
@@ -73,15 +73,56 @@ func handler(secret string, send func(context.Context, delivery) result) http.Ha
 	return mux
 }
 
+const refreshTimeout = 10 * time.Second
+
+func googleClient() (*http.Client, error) {
+	creds, err := credentials.DetectDefault(&credentials.DetectOptions{
+		Scopes: []string{scope}, DisableAsyncRefresh: true, Client: &http.Client{Timeout: refreshTimeout},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{Transport: &googleTransport{creds: creds, refresh: make(chan struct{}, 1)}}, nil
+}
+
+type googleTransport struct {
+	creds   *auth.Credentials
+	refresh chan struct{}
+}
+
+func (g *googleTransport) token(parent context.Context) (*auth.Token, error) {
+	ctx, cancel := context.WithTimeout(parent, refreshTimeout)
+	defer cancel()
+	// ADC serializes cache misses. Bound waiting for another refresh too.
+	select {
+	case g.refresh <- struct{}{}:
+		defer func() { <-g.refresh }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return g.creds.Token(ctx)
+}
+
+func (g *googleTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	token, err := g.token(req.Context())
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	signed := req.Clone(req.Context())
+	signed.Header.Set("Authorization", "Bearer "+token.Value)
+	return http.DefaultTransport.RoundTrip(signed)
+}
+
 func run() error {
 	project := os.Getenv("UMMKA_FIREBASE_PROJECT")
 	secret := os.Getenv("UMMKA_PUSH_SECRET")
 	if !projectID.MatchString(project) || len(secret) < 32 || strings.ContainsAny(secret, " \t\r\n") {
 		return errors.New("set UMMKA_FIREBASE_PROJECT and a random UMMKA_PUSH_SECRET of at least 32 characters")
 	}
-	// The OAuth token exchange uses a separate HTTP client from FCM.
-	auth := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: 10 * time.Second})
-	client, err := google.DefaultClient(auth, scope)
+	client, err := googleClient()
 	if err != nil {
 		return errors.New("application default credentials unavailable for Firebase")
 	}

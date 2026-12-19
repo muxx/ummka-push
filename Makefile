@@ -1,6 +1,13 @@
 .PHONY: check lint bundle integration
 
-check: lint integration image
+check: lint pre-stop integration image
+
+.PHONY: pre-stop
+pre-stop:
+	@set -eu; dir=$$(mktemp -d); trap 'rm -r "$$dir"' EXIT; \
+	go build -o "$$dir/sleep" ./service/sleep; \
+	status=0; "$$dir/sleep" invalid || status=$$?; test "$$status" = 2; \
+	start=$$(date +%s); "$$dir/sleep" 2; test "$$(date +%s)" -ge "$$((start + 2))"
 
 lint:
 	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12

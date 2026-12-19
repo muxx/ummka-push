@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -66,10 +68,16 @@ func TestSeparatePortsAndDrain(t *testing.T) {
 	}
 	cancel()
 	// Observe listener closure while the in-flight delivery is still blocked.
-	conn, err := api.Accept()
-	if err == nil {
-		_ = conn.Close()
-		t.Fatal("unexpected connection")
+	for _, l := range []net.Listener{api, health} {
+		_ = l.(*net.TCPListener).SetDeadline(time.Now().Add(2 * time.Second))
+		conn, err := l.Accept()
+		if err == nil {
+			_ = conn.Close()
+			t.Fatal("unexpected connection")
+		}
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("listener still open: %v", err)
+		}
 	}
 	select {
 	case <-done:
@@ -90,5 +98,41 @@ func TestBusyHealthPortFailsStartup(t *testing.T) {
 	defer func() { _ = occupied.Close() }()
 	if err := serve(t.Context(), "127.0.0.1:0", occupied.Addr().String(), http.NotFoundHandler()); err == nil {
 		t.Fatal("started without a health listener")
+	}
+}
+
+func TestMetadataRefreshDeadline(t *testing.T) {
+	started := make(chan struct{})
+	first := sync.OnceFunc(func() { close(started) })
+	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/computeMetadata/v1/instance/service-accounts/default/token" {
+			t.Error("unexpected metadata path")
+		}
+		first()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer metadata.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(metadata.URL, "http://"))
+	client, err := googleClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	result := fcm(client, "ummka-app")(ctx, delivery{Token: "device", EventID: "abcdefghijklmnop"})
+	if result.status != 503 || time.Since(start) > 2*time.Second || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatal("metadata fetch outlived the delivery deadline or returned early")
+	}
+	select {
+	case <-started:
+	default:
+		t.Fatal("metadata service never called")
 	}
 }

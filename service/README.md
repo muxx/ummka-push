@@ -1,6 +1,6 @@
 # Android delivery
 
-Run `go run ./service` or `docker build .` from the repository root. After checks pass, a tag such as `v0.1.0` publishes `ghcr.io/muxx/ummka-push:0.1.0` for Linux AMD64 and ARM64. On first publication, make the package public in GitHub Packages for anonymous pulls. Use the digest from the publish job for deployments.
+Run `go run ./service` or `docker build .` from the repository root. After checks pass, a tag such as `v0.1.0` publishes `ghcr.io/muxx/ummka-push:0.1.0` for Linux AMD64 and ARM64. Anonymous pulls require a public package in GitHub Packages. Use the digest from the publish job for deployments.
 
 Supply these settings at runtime.
 
@@ -23,6 +23,6 @@ The service holds no device registry. Do not share its credential across organiz
 
 ## Runtime
 
-Set `UMMKA_HEALTH_LISTEN` for the separate probe listener (default `127.0.0.1:9100`). Keep it private. `GET /healthz` returns 204 once both ports are bound. It only checks the local process. It does not verify Google credentials or FCM connectivity.
+Set `UMMKA_HEALTH_LISTEN` for the separate probe listener (default `127.0.0.1:9100`). For Kubernetes HTTP probes, bind to the Pod network with `:9100` and keep that port out of Services and public routes. `GET /healthz` returns 204 once both ports are bound. A successful response means the probe handler is running. A probe already in flight can finish during shutdown. It only checks the local process. It does not verify Google credentials or FCM connectivity.
 
-The container runs as non-root with a read-only filesystem. For rolling updates use `sleep 3` as the pre-stop command and allow at least 35 seconds in total. SIGTERM stops accepting requests and allows 30 seconds to finish active requests.
+The container runs as non-root with a read-only filesystem. For rolling updates use `sleep 3` as the pre-stop command and allow at least 35 seconds in total. SIGTERM closes both listeners concurrently and allows 30 seconds to finish active requests.

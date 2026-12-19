@@ -51,7 +51,9 @@ func serveListeners(ctx context.Context, api, probes net.Listener, h http.Handle
 	}
 	drain, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := errors.Join(web.Shutdown(drain), system.Shutdown(drain)); err != nil {
+	probesDone := make(chan error, 1)
+	go func() { probesDone <- system.Shutdown(drain) }()
+	if err := errors.Join(web.Shutdown(drain), <-probesDone); err != nil {
 		_ = web.Close()
 		_ = system.Close()
 		return errors.New("HTTP shutdown failed")
