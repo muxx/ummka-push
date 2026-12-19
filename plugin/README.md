@@ -13,7 +13,7 @@ Use the current Mattermost login at `/plugins/app.ummka.push/v1/device`.
 - `PUT` with JSON `{"platform":"android","token":"<FCM token>"}` registers or replaces this session's token. Repeat on token rotation. A token belongs to one login per Mattermost server.
 - `DELETE` without a body removes this session's registration. Call before logout.
 
-Both return 204 on success, including repeats. Errors include 400 for invalid input, 401 for a missing or invalid login and 503 for unavailable session or registration storage. The plugin keeps the 64 most recent distinct registrations per user in Mattermost's plugin KV store. A new login at capacity replaces the oldest registration, even if still active. The official device ID stays untouched.
+Both return 204 on success, including repeats. PUT returns the opaque `Ummka-Push-Registration` header (64 lowercase hex characters). Map it to the current login locally. Repeating the same binding keeps the ID. Rotation or handoff changes it. Ignore notifications for unknown registrations. Errors include 400 for invalid input, 401 for a missing or invalid login and 503 for unavailable session or registration storage. The plugin keeps the 64 most recent distinct registrations per user in Mattermost's plugin KV store. A new login at capacity replaces the oldest registration, even if still active. The official device ID stays untouched.
 
 On account switch, remove the old login before registering the new one. A successful registration on the same phone also supersedes any previous account on this server, even if its session is still valid. Each attempt, including retries, checks the active binding. A failed registration can leave delivery disabled until the client retries. Other servers manage their own bindings.
 

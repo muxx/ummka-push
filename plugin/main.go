@@ -69,9 +69,13 @@ func (p *pushPlugin) ServeHTTP(c *plugin.Context, w http.ResponseWriter, r *http
 			return
 		}
 	}
-	if err := p.register(s, body.Token); err != nil {
+	registration, err := p.register(s, body.Token)
+	if err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
+	}
+	if registration != "" {
+		w.Header().Set("Ummka-Push-Registration", registration)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

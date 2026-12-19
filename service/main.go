@@ -21,8 +21,10 @@ import (
 const scope = "https://www.googleapis.com/auth/firebase.messaging"
 
 var (
-	projectID = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
-	eventID   = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,128}$`)
+	projectID      = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+	postID         = regexp.MustCompile(`^[\p{L}\p{N}]+$`)
+	registrationID = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	eventID        = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,128}$`)
 )
 
 // Preview must come from Mattermost's permitted push content, never a raw post.
@@ -31,15 +33,37 @@ type preview struct {
 	Body  string `json:"body"`
 }
 
+// An omitted key leaves the zero value for legacy clients. An explicit
+// empty or null ID must never downgrade a routed alert to an unrouted one.
+type routeID string
+
+func (id *routeID) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil || value == "" {
+		return errors.New("invalid routing ID")
+	}
+	*id = routeID(value)
+	return nil
+}
+
 type delivery struct {
-	Preview *preview `json:"preview,omitempty"`
-	Token   string   `json:"token"`
-	EventID string   `json:"event_id"`
+	Preview        *preview `json:"preview,omitempty"`
+	Token          string   `json:"token"`
+	EventID        string   `json:"event_id"`
+	PostID         routeID  `json:"post_id,omitempty"`
+	RegistrationID routeID  `json:"registration_id,omitempty"`
 }
 
 func (d delivery) valid() bool {
 	if !eventID.MatchString(d.EventID) || d.Token == "" || len(d.Token) > 4096 || strings.ContainsAny(d.Token, " \r\n\t") {
 		return false
+	}
+	// Older plugins send no destination. Never forward a partial route.
+	if d.PostID != "" || d.RegistrationID != "" {
+		// Match model.IsValidId without linking the Mattermost server into the relay.
+		if len(d.PostID) != 26 || !postID.MatchString(string(d.PostID)) || !registrationID.MatchString(string(d.RegistrationID)) {
+			return false
+		}
 	}
 	// Leave room for FCM data keys and the envelope under its 4 KiB limit.
 	p := d.Preview
