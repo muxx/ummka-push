@@ -31,6 +31,15 @@ type registry struct {
 
 const maxDevices = 64
 
+var errChanged = errors.New("device registry changed")
+
+// Even an empty registry gets a new random revision on every successful write.
+// The HTTP validator reveals neither a session ID nor the contents of the row.
+func deviceTag(raw []byte) string {
+	digest := sha256.Sum256(raw)
+	return `"` + hex.EncodeToString(digest[:]) + `"`
+}
+
 var errStorage = errors.New("device registry unavailable")
 
 func (p *pushPlugin) load(user string) (devices, []byte, error) {
@@ -51,11 +60,18 @@ func (p *pushPlugin) load(user string) (devices, []byte, error) {
 // A user's registrations share one CAS key so an installation can move between logins
 // without losing concurrent updates from other devices or cluster nodes.
 func (p *pushPlugin) update(user string, change func(devices)) error {
+	return p.updateIf(user, "", change)
+}
+
+func (p *pushPlugin) updateIf(user, expected string, change func(devices)) error {
 	key := "devices:" + user
 	for range 8 {
 		d, raw, err := p.load(user)
 		if err != nil {
 			return err
+		}
+		if expected != "" && deviceTag(raw) != expected {
+			return errChanged
 		}
 		change(d)
 		// Even a no-op must compare against the writer. A replica may have
@@ -70,6 +86,10 @@ func (p *pushPlugin) update(user string, change func(devices)) error {
 		}
 		if ok {
 			return nil
+		}
+		// Never rebase an old HTTP request on a newer registration.
+		if expected != "" {
+			return errChanged
 		}
 	}
 	return errStorage
@@ -103,7 +123,7 @@ func (d device) registrationID() string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (p *pushPlugin) register(s *model.Session, target installation) (string, error) {
+func (p *pushPlugin) registerIf(s *model.Session, target installation, expected string) (string, error) {
 	var previous []byte
 	if target.Token != "" {
 		var err *model.AppError
@@ -113,7 +133,7 @@ func (p *pushPlugin) register(s *model.Session, target installation) (string, er
 		}
 	}
 	var next, removed device
-	err := p.update(s.UserId, func(d devices) {
+	err := p.updateIf(s.UserId, expected, func(d devices) {
 		removed = d[s.Id]
 		if target.Token == "" {
 			delete(d, s.Id)
@@ -165,6 +185,16 @@ func (p *pushPlugin) register(s *model.Session, target installation) (string, er
 	ok, appErr := p.API.KVCompareAndSet(target.bindingKey(), previous, []byte(next.Binding))
 	if appErr != nil || !ok {
 		return "", errStorage
+	}
+	// DELETE can win between the registry write and publication of the
+	// ownership marker. Do not acknowledge or leave an orphaned marker.
+	current, _, err := p.load(s.UserId)
+	if err != nil {
+		return "", err
+	}
+	if current[s.Id] != next {
+		p.release(next)
+		return "", errChanged
 	}
 	return next.registrationID(), nil
 }

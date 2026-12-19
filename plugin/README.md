@@ -8,12 +8,18 @@ Run `make bundle` at the repository root. Upload `build/plugin.tar.gz` in the Ma
 
 ## Android registrations
 
-Use the current Mattermost login at `/plugins/app.ummka.push/v1/device`.
+Use the current Mattermost login at `/plugins/app.ummka.push/v1/device`. Plugin 0.2.0 requires conditional writes. Upgrade the client and plugin together.
+
+First send `GET`. The 204 response includes a strong `ETag` for the user’s registry and no device data. Copy the quoted value into `If-Match` on exactly one change.
 
 - `PUT` with JSON `{"platform":"android","token":"<FCM token>"}` registers or replaces this session's installation. Repeat on token rotation. The platform and token together identify an installation. Each installation belongs to one login per Mattermost server. Only `android` is enabled.
 - `DELETE` without a body removes this session's registration. Call before logout.
 
-Both return 204 on success, including repeats. PUT returns the opaque `Ummka-Push-Registration` header (64 lowercase hex characters). Map it to the current login locally. Repeating the same binding keeps the ID. Rotation or handoff changes it. Ignore notifications for unknown registrations. Errors include 400 for invalid input, 401 for a missing or invalid login and 503 for unavailable session or registration storage. The plugin keeps the 64 most recent distinct registrations per user in Mattermost's plugin KV store. A new login at capacity replaces the oldest registration, even if still active. The official device ID stays untouched.
+Both return 204 on success and advance the revision, including repeated removal. Missing conditions return 428. A stale revision returns 412. Check that the operation still applies before reading a fresh revision. Never automatically replay a superseded request.
+
+A confirmed DELETE invalidates older writes even when their client timed out. A timeout alone does not confirm removal.
+
+PUT returns the opaque `Ummka-Push-Registration` header (64 lowercase hex characters). Map it to the current login locally. Repeating the same binding keeps the ID. Rotation or handoff changes it. Ignore notifications for unknown registrations. Errors include 400 for invalid input, 401 for a missing or invalid login and 503 for unavailable session or registration storage. The plugin keeps the 64 most recent distinct registrations per user in Mattermost's plugin KV store. A new login at capacity replaces the oldest registration, even if still active. The official device ID stays untouched.
 
 On account switch, remove the old login before registering the new one. A successful registration on the same phone also supersedes any previous account on this server, even if its session is still valid. Each attempt, including retries, checks the active binding. A failed registration can leave delivery disabled until the client retries. Other servers manage their own bindings.
 

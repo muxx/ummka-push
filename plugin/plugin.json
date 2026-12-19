@@ -2,7 +2,7 @@
   "id": "app.ummka.push",
   "name": "Ummka Push",
   "description": "Deliver mobile notifications to Ummka alongside the official Mattermost apps.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "min_server_version": "10.10.3",
   "server": {"executables": {"linux-amd64": "server/linux-amd64", "linux-arm64": "server/linux-arm64"}},
   "settings_schema": {

@@ -130,6 +130,17 @@ func TestPush(t *testing.T) {
 	}
 
 	endpoint := server + "/plugins/" + manifest.Id + "/v1/device"
+	revision := func(c *model.Client4) string {
+		t.Helper()
+		resp, err := c.DoAPIRequest(ctx, http.MethodGet, endpoint, "", "")
+		check(t, err)
+		check(t, resp.Body.Close())
+		tag := resp.Header.Get("ETag")
+		if resp.StatusCode != http.StatusNoContent || len(tag) != 66 {
+			t.Fatal("missing registry validator")
+		}
+		return tag
+	}
 	register := func(c *model.Client4, token string) string {
 		t.Helper()
 		data := `{"platform":"android","token":"` + token + `"}`
@@ -138,7 +149,7 @@ func TestPush(t *testing.T) {
 			method = http.MethodDelete
 			data = ""
 		}
-		resp, err := c.DoAPIRequest(ctx, method, endpoint, data, "")
+		resp, err := c.DoAPIRequestReader(ctx, method, endpoint, "application/json", strings.NewReader(data), map[string]string{"If-Match": revision(c)})
 		check(t, err)
 		check(t, resp.Body.Close())
 		if resp.StatusCode != 204 {
@@ -169,6 +180,13 @@ func TestPush(t *testing.T) {
 		t.Fatal("untrusted request not rejected with 401")
 	}
 	check(t, resp.Body.Close())
+	old := revision(recipient)
+	register(recipient, "")
+	stale, _ := recipient.DoAPIRequestReader(ctx, http.MethodPut, endpoint, "application/json", strings.NewReader(`{"platform":"android","token":"late"}`), map[string]string{"If-Match": old})
+	if stale == nil || stale.StatusCode != http.StatusPreconditionFailed {
+		t.Fatal("late PUT after removal was not refused")
+	}
+	check(t, stale.Body.Close())
 	phone := register(recipient, "phone")
 	if register(recipient, "phone") != phone {
 		t.Fatal("repeat changed the registration")
