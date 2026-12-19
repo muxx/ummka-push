@@ -4,19 +4,29 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"time"
 )
 
-// The plugin owns retries. Keep each attempt bounded, including provider errors.
-type result struct {
-	status     int
-	retryAfter string
+var projectID = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+
+func newAndroidSender(project string) (sender, error) {
+	if !projectID.MatchString(project) {
+		return nil, errors.New("set UMMKA_FIREBASE_PROJECT to a Firebase project ID")
+	}
+	client, err := googleClient()
+	if err != nil {
+		return nil, errors.New("application default credentials unavailable for Firebase")
+	}
+	return fcm(client, project), nil
 }
 
-func fcm(client *http.Client, project string) func(context.Context, delivery) result {
+// The plugin owns retries. Keep each attempt bounded, including provider errors.
+func fcm(client *http.Client, project string) sender {
 	client.Timeout = 15 * time.Second
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	path := "/v1/projects/" + project + "/messages:send"

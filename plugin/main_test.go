@@ -44,6 +44,13 @@ func (a *fakeAPI) KVCompareAndDelete(key string, old []byte) (bool, *model.AppEr
 	return a.KVCompareAndSet(key, old, nil)
 }
 
+func android(token string) installation {
+	if token == "" {
+		return installation{}
+	}
+	return installation{Platform: "android", Token: token}
+}
+
 func fixture() (*pushPlugin, *fakeAPI) {
 	api := &fakeAPI{sessions: map[string]*model.Session{"login": {Id: "login", UserId: "owner"}}, records: make(map[string][]byte)}
 	p := &pushPlugin{}
@@ -63,6 +70,8 @@ func TestSessionBoundary(t *testing.T) {
 		{"", "login", valid, 401}, {"owner", "", valid, 401}, {"other", "login", valid, 401}, {"owner", "expired", valid, 401}, {"owner", "integration", valid, 401},
 		{"owner", "login", `{"platform":"android","token":"abc","user":"other"}`, 400},
 		{"owner", "login", `{"platform":"ios","token":"abc"}`, 400},
+		{"owner", "login", `{"token":"abc"}`, 400},
+		{"owner", "login", `{"platform":"../android","token":"abc"}`, 400},
 		{"owner", "login", `{"platform":"android","token":"/topics/all"}`, 400},
 		{"owner", "login", valid + valid, 400}, {"owner", "login", strings.Repeat(" ", 8192) + valid, 400},
 		{"owner", "login", valid, 204},
@@ -75,6 +84,10 @@ func TestSessionBoundary(t *testing.T) {
 			t.Errorf("want %d with empty body, got %d", tc.status, w.Code)
 		}
 	}
+	d, _, err := p.load("owner")
+	if err != nil || d["login"].installation != android("fake-token") {
+		t.Fatal("HTTP registration lost platform or token")
+	}
 }
 
 func TestRegistrations(t *testing.T) {
@@ -82,7 +95,7 @@ func TestRegistrations(t *testing.T) {
 	first := a.sessions["login"]
 	second := &model.Session{Id: "second", UserId: "owner"}
 	put := func(s *model.Session, token string) {
-		if _, err := p.register(s, token); err != nil {
+		if _, err := p.register(s, android(token)); err != nil {
 			t.Error(err)
 		}
 	}
@@ -127,12 +140,12 @@ func TestNewLoginAfterRevocations(t *testing.T) {
 	if err := p.update(s.UserId, func(d devices) {
 		for i := range maxDevices {
 			id := strconv.Itoa(i)
-			d[id] = device{Token: id, Registered: int64(i)}
+			d[id] = device{installation: android(id), Registered: int64(i)}
 		}
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.register(s, "new"); err != nil {
+	if _, err := p.register(s, android("new")); err != nil {
 		t.Fatal(err)
 	}
 	d, _, err := p.load(s.UserId)
@@ -158,7 +171,7 @@ func (a *staleRead) KVGet(key string) ([]byte, *model.AppError) {
 func TestRegistrationConfirmsNoOpOnWriter(t *testing.T) {
 	p, api := fixture()
 	s := api.sessions["login"]
-	if _, err := p.register(s, "first"); err != nil {
+	if _, err := p.register(s, android("first")); err != nil {
 		t.Fatal(err)
 	}
 	_, first, err := p.load(s.UserId)
@@ -167,7 +180,7 @@ func TestRegistrationConfirmsNoOpOnWriter(t *testing.T) {
 	}
 	// The replica still has no row after the first PUT.
 	p.SetAPI(&staleRead{fakeAPI: api, remaining: 1})
-	if _, err := p.register(s, ""); err != nil {
+	if _, err := p.register(s, installation{}); err != nil {
 		t.Fatal(err)
 	}
 	d, _, err := p.load(s.UserId)
@@ -176,7 +189,7 @@ func TestRegistrationConfirmsNoOpOnWriter(t *testing.T) {
 	}
 	// The replica still shows the original token after DELETE.
 	p.SetAPI(&staleRead{fakeAPI: api, value: first, remaining: 1})
-	if _, err := p.register(s, "first"); err != nil {
+	if _, err := p.register(s, android("first")); err != nil {
 		t.Fatal(err)
 	}
 	d, _, err = p.load(s.UserId)
@@ -184,7 +197,7 @@ func TestRegistrationConfirmsNoOpOnWriter(t *testing.T) {
 		t.Fatal("PUT incorrectly trusted a stale registration")
 	}
 	p.SetAPI(&staleRead{fakeAPI: api, remaining: 20})
-	if _, err := p.register(s, ""); err == nil {
+	if _, err := p.register(s, installation{}); err == nil {
 		t.Fatal("acknowledged DELETE despite persistent replica lag")
 	}
 }
@@ -195,7 +208,7 @@ func (a handoffDuringPut) KVCompareAndSet(key string, old, next []byte) (bool, *
 	ok, err := a.fakeAPI.KVCompareAndSet(key, old, next)
 	if ok && strings.HasPrefix(key, "devices:") {
 		a.mu.Lock()
-		a.records[bindingKey("phone")] = []byte("different-owner")
+		a.records[android("phone").bindingKey()] = []byte("different-owner")
 		a.mu.Unlock()
 	}
 	return ok, err
@@ -204,11 +217,54 @@ func (a handoffDuringPut) KVCompareAndSet(key string, old, next []byte) (bool, *
 func TestRepeatDetectsConcurrentHandoff(t *testing.T) {
 	p, api := fixture()
 	s := api.sessions["login"]
-	if _, err := p.register(s, "phone"); err != nil {
+	if _, err := p.register(s, android("phone")); err != nil {
 		t.Fatal(err)
 	}
 	p.SetAPI(handoffDuringPut{api})
-	if _, err := p.register(s, "phone"); err == nil {
+	if _, err := p.register(s, android("phone")); err == nil {
 		t.Fatal("acknowledged registration after token changed owners")
+	}
+}
+
+// Exercise KV isolation with a second platform before enabling its public route.
+func TestPlatformBindings(t *testing.T) {
+	p, a := fixture()
+	first := a.sessions["login"]
+	second := &model.Session{Id: "tablet", UserId: first.UserId}
+	other := &model.Session{Id: "other", UserId: "other"}
+	phone := android("same-token")
+	tablet := installation{Platform: "ios", Token: phone.Token}
+	put := func(s *model.Session, i installation) device {
+		t.Helper()
+		id, err := p.register(s, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, _, err := p.load(s.UserId)
+		d := rows[s.Id]
+		if err != nil || d.installation != i || d.registrationID() != id || !p.owns(d) {
+			t.Fatal("invalid stored binding")
+		}
+		return d
+	}
+	old := put(first, phone)
+	apple := put(second, tablet)
+	if put(first, phone) != old || !p.owns(apple) {
+		t.Fatal("collision across platforms")
+	}
+	moved := put(other, phone)
+	if p.owns(old) || !p.owns(apple) {
+		t.Fatal("handoff affected the wrong platform")
+	}
+	replacement := put(other, tablet)
+	if p.owns(moved) || p.owns(apple) || replacement.Binding == moved.Binding {
+		t.Fatal("same token on new platform retained previous owner")
+	}
+	if err := p.retire(other.UserId, other.Id, moved); err != nil || !p.owns(replacement) {
+		t.Fatal("late rejection retired new platform")
+	}
+	current := put(first, phone)
+	if _, err := p.register(other, installation{}); err != nil || p.owns(replacement) || !p.owns(current) {
+		t.Fatal("logout crossed platform boundary")
 	}
 }

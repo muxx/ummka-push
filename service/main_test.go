@@ -179,3 +179,26 @@ func TestDestination(t *testing.T) {
 		}
 	}
 }
+
+func TestEnabledDeliveryRoutes(t *testing.T) {
+	key := rand.Text()
+	h := handler(key, func(context.Context, delivery) result { t.Fatal("unexpected Android delivery"); return result{} })
+	for _, path := range []string{"/v1/ios", "/v1/unknown", "/v1/android/extra"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(requestBody))
+		req.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != 404 {
+			t.Errorf("%s returned %d", path, w.Code)
+		}
+	}
+}
+
+func TestAndroidConfiguration(t *testing.T) {
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", t.TempDir()+"/missing.json")
+	for _, project := range []string{"", "bad/project", "valid-project"} {
+		if _, err := newAndroidSender(project); err == nil {
+			t.Fatal("accepted invalid Firebase configuration")
+		}
+	}
+}

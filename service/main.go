@@ -1,4 +1,4 @@
-// Command service accepts Android delivery attempts from one trusted Mattermost installation.
+// Command service accepts mobile delivery attempts from one trusted Mattermost installation.
 package main
 
 import (
@@ -15,16 +15,9 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
-	"time"
-
-	"cloud.google.com/go/auth"
-	"cloud.google.com/go/auth/credentials"
 )
 
-const scope = "https://www.googleapis.com/auth/firebase.messaging"
-
 var (
-	projectID      = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
 	postID         = regexp.MustCompile(`^[\p{L}\p{N}]+$`)
 	registrationID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	eventID        = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,128}$`)
@@ -73,9 +66,21 @@ func (d delivery) valid() bool {
 	return p == nil || (strings.TrimSpace(p.Title) != "" && strings.TrimSpace(p.Body) != "" && len(p.Title) <= 512 && len(p.Body) <= 2048)
 }
 
-func handler(secret string, send func(context.Context, delivery) result) http.Handler {
+type sender func(context.Context, delivery) result
+
+type result struct {
+	status     int
+	retryAfter string
+}
+
+func handler(secret string, android sender) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/android", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /v1/android", deliveryHandler(secret, android))
+	return mux
+}
+
+func deliveryHandler(secret string, send sender) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+secret)) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			w.WriteHeader(http.StatusUnauthorized)
@@ -93,73 +98,24 @@ func handler(secret string, send func(context.Context, delivery) result) http.Ha
 			w.Header().Set("Retry-After", outcome.retryAfter)
 		}
 		w.WriteHeader(outcome.status)
-	})
-	return mux
-}
-
-const refreshTimeout = 10 * time.Second
-
-func googleClient() (*http.Client, error) {
-	creds, err := credentials.DetectDefault(&credentials.DetectOptions{
-		Scopes:              []string{scope},
-		DisableAsyncRefresh: true,
-		Client:              &http.Client{Timeout: refreshTimeout},
-		// SDK debug logging includes metadata token responses.
-		Logger: slog.New(slog.DiscardHandler),
-	})
-	if err != nil {
-		return nil, err
 	}
-	return &http.Client{Transport: &googleTransport{creds: creds, refresh: make(chan struct{}, 1)}}, nil
-}
-
-type googleTransport struct {
-	creds   *auth.Credentials
-	refresh chan struct{}
-}
-
-func (g *googleTransport) token(parent context.Context) (*auth.Token, error) {
-	ctx, cancel := context.WithTimeout(parent, refreshTimeout)
-	defer cancel()
-	// ADC serializes cache misses. Bound waiting for another refresh too.
-	select {
-	case g.refresh <- struct{}{}:
-		defer func() { <-g.refresh }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return g.creds.Token(ctx)
-}
-
-func (g *googleTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	token, err := g.token(req.Context())
-	if err != nil {
-		if req.Body != nil {
-			_ = req.Body.Close()
-		}
-		return nil, err
-	}
-	signed := req.Clone(req.Context())
-	signed.Header.Set("Authorization", "Bearer "+token.Value)
-	return http.DefaultTransport.RoundTrip(signed)
 }
 
 func run() error {
-	project := os.Getenv("UMMKA_FIREBASE_PROJECT")
 	secret := os.Getenv("UMMKA_PUSH_SECRET")
-	if !projectID.MatchString(project) || len(secret) < 32 || strings.ContainsAny(secret, " \t\r\n") {
-		return errors.New("set UMMKA_FIREBASE_PROJECT and a random UMMKA_PUSH_SECRET of at least 32 characters")
+	if len(secret) < 32 || strings.ContainsAny(secret, " \t\r\n") {
+		return errors.New("set a random UMMKA_PUSH_SECRET of at least 32 characters")
 	}
-	client, err := googleClient()
+	android, err := newAndroidSender(os.Getenv("UMMKA_FIREBASE_PROJECT"))
 	if err != nil {
-		return errors.New("application default credentials unavailable for Firebase")
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	return serve(ctx,
 		cmp.Or(os.Getenv("UMMKA_LISTEN"), "127.0.0.1:8080"),
 		cmp.Or(os.Getenv("UMMKA_HEALTH_LISTEN"), "127.0.0.1:9100"),
-		handler(secret, fcm(client, project)))
+		handler(secret, android))
 }
 
 func main() {

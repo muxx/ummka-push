@@ -11,13 +11,18 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
+type installation struct {
+	Platform string `json:"platform"`
+	Token    string `json:"token"`
+}
+
 type device struct {
-	Token      string
+	installation
 	Binding    string
 	Registered int64
 }
 
-type devices map[string]device // Mattermost session ID -> Android installation
+type devices map[string]device // Mattermost session ID -> mobile installation
 
 type registry struct {
 	Revision string
@@ -43,7 +48,7 @@ func (p *pushPlugin) load(user string) (devices, []byte, error) {
 	return row.Devices, raw, nil
 }
 
-// A user's registrations share one CAS key so a token can move between logins
+// A user's registrations share one CAS key so an installation can move between logins
 // without losing concurrent updates from other devices or cluster nodes.
 func (p *pushPlugin) update(user string, change func(devices)) error {
 	key := "devices:" + user
@@ -70,15 +75,15 @@ func (p *pushPlugin) update(user string, change func(devices)) error {
 	return errStorage
 }
 
-// A token has one active binding across all accounts on this server.
+// A platform/token pair has one active binding across all accounts on this server.
 // A random generation prevents an A -> B -> A switch reviving old retries.
-func bindingKey(token string) string {
-	sum := sha256.Sum256([]byte(token))
+func (i installation) bindingKey() string {
+	sum := sha256.Sum256([]byte(i.Platform + "\x00" + i.Token))
 	return "binding:" + hex.EncodeToString(sum[:])
 }
 
 func (p *pushPlugin) owns(d device) bool {
-	b, err := p.API.KVGet(bindingKey(d.Token))
+	b, err := p.API.KVGet(d.bindingKey())
 	return err == nil && d.Binding != "" && string(b) == d.Binding
 }
 
@@ -86,7 +91,7 @@ func (p *pushPlugin) release(d device) {
 	if d.Binding != "" {
 		// Once the session row is gone, the opaque marker cannot authorize
 		// delivery on its own. Never clear a newer registration's marker.
-		if _, err := p.API.KVCompareAndDelete(bindingKey(d.Token), []byte(d.Binding)); err != nil {
+		if _, err := p.API.KVCompareAndDelete(d.bindingKey(), []byte(d.Binding)); err != nil {
 			p.API.LogWarn("Cannot clean up inactive device binding")
 		}
 	}
@@ -98,11 +103,11 @@ func (d device) registrationID() string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (p *pushPlugin) register(s *model.Session, token string) (string, error) {
+func (p *pushPlugin) register(s *model.Session, target installation) (string, error) {
 	var previous []byte
-	if token != "" {
+	if target.Token != "" {
 		var err *model.AppError
-		previous, err = p.API.KVGet(bindingKey(token))
+		previous, err = p.API.KVGet(target.bindingKey())
 		if err != nil {
 			return "", errStorage
 		}
@@ -110,16 +115,16 @@ func (p *pushPlugin) register(s *model.Session, token string) (string, error) {
 	var next, removed device
 	err := p.update(s.UserId, func(d devices) {
 		removed = d[s.Id]
-		if token == "" {
+		if target.Token == "" {
 			delete(d, s.Id)
 			return
 		}
-		if removed.Token == token && removed.Binding != "" && removed.Binding == string(previous) {
+		if removed.installation == target && removed.Binding != "" && removed.Binding == string(previous) {
 			next = removed
 			return
 		}
 		for id, other := range d {
-			if other.Token == token {
+			if other.installation == target {
 				delete(d, id)
 			}
 		}
@@ -135,16 +140,16 @@ func (p *pushPlugin) register(s *model.Session, token string) (string, error) {
 			removed = d[oldest]
 			delete(d, oldest)
 		}
-		next = device{Token: token, Binding: rand.Text(), Registered: time.Now().UnixNano()}
+		next = device{installation: target, Binding: rand.Text(), Registered: time.Now().UnixNano()}
 		d[s.Id] = next
 	})
 	if err != nil {
 		return "", err
 	}
-	if removed.Token != token {
+	if removed.installation != target {
 		p.release(removed)
 	}
-	if token == "" {
+	if target.Token == "" {
 		return "", nil
 	}
 	if next.Binding == string(previous) {
@@ -157,7 +162,7 @@ func (p *pushPlugin) register(s *model.Session, token string) (string, error) {
 	}
 	// Publish only after saving the session. A concurrent takeover or
 	// failed write leaves the staged registration unable to send.
-	ok, appErr := p.API.KVCompareAndSet(bindingKey(token), previous, []byte(next.Binding))
+	ok, appErr := p.API.KVCompareAndSet(target.bindingKey(), previous, []byte(next.Binding))
 	if appErr != nil || !ok {
 		return "", errStorage
 	}
