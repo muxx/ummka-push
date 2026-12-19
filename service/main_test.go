@@ -196,9 +196,14 @@ func TestEnabledDeliveryRoutes(t *testing.T) {
 
 func TestAndroidConfiguration(t *testing.T) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", t.TempDir()+"/missing.json")
-	for _, project := range []string{"", "bad/project", "valid-project"} {
-		if _, err := newAndroidSender(project); err == nil {
-			t.Fatal("accepted invalid Firebase configuration")
+	const invalidProject = "set UMMKA_FIREBASE_PROJECT to a Firebase project ID"
+	for _, tc := range []struct{ project, want string }{
+		{"", invalidProject},
+		{"bad/project", invalidProject},
+		{"valid-project", "application default credentials unavailable for Firebase"},
+	} {
+		if _, err := newAndroidSender(tc.project); err == nil || err.Error() != tc.want {
+			t.Errorf("project %q: got %v, want %q", tc.project, err, tc.want)
 		}
 	}
 }
