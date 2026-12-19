@@ -1,52 +1,79 @@
-// Command plugin is a test-only observer for disposable Mattermost instances.
+// Command plugin registers Ummka devices alongside Mattermost's native push route.
 package main
 
 import (
-	"fmt"
+	"context"
+	"encoding/json"
+	"io"
 	"net/http"
+	"regexp"
 	"sync"
+	"sync/atomic"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 )
 
-type observation struct{ user, post string }
-
-type probe struct {
+type pushPlugin struct {
 	plugin.MattermostPlugin
-	mu     sync.Mutex
-	recent [64]observation
-	next   int
+	config  atomic.Pointer[configuration]
+	jobs    chan event
+	pending chan struct{}
+	cancel  context.CancelFunc
+	workers sync.WaitGroup
+	dropped atomic.Uint64
 }
 
-func (p *probe) NotificationWillBePushed(msg *model.PushNotification, userID string) (*model.PushNotification, string) {
-	if msg != nil && msg.Type == model.PushTypeMessage && msg.PostId != "" && userID != "" {
-		p.mu.Lock()
-		p.recent[p.next] = observation{userID, msg.PostId}
-		p.next = (p.next + 1) % len(p.recent)
-		p.mu.Unlock()
+var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9_:.\-]+$`)
+
+func (p *pushPlugin) session(user, id string) (*model.Session, int) {
+	if user == "" || id == "" {
+		return nil, http.StatusUnauthorized
 	}
-	return nil, ""
+	s, err := p.API.GetSession(id)
+	if err != nil {
+		return nil, http.StatusServiceUnavailable
+	}
+	if s == nil || s.UserId != user || s.Id != id || s.IsExpired() || s.IsIntegration() || s.Local {
+		return nil, http.StatusUnauthorized
+	}
+	return s, 0
 }
 
-// Report only the caller's own events. Never store message content or device tokens.
-func (p *probe) ServeHTTP(_ *plugin.Context, w http.ResponseWriter, r *http.Request) {
-	user := r.Header.Get("Mattermost-User-Id")
-	if user == "" {
-		w.WriteHeader(http.StatusUnauthorized)
+func (p *pushPlugin) ServeHTTP(c *plugin.Context, w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path != "/v1/device" {
+		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	target := observation{user, r.URL.Query().Get("post")}
-	p.mu.Lock()
-	count := 0
-	for _, event := range p.recent {
-		if event == target {
-			count++
+	if r.Method != http.MethodPut && r.Method != http.MethodDelete {
+		w.Header().Set("Allow", "PUT, DELETE")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	s, status := p.session(r.Header.Get("Mattermost-User-Id"), c.SessionId)
+	if status != 0 {
+		w.WriteHeader(status)
+		return
+	}
+	var body struct {
+		Platform string `json:"platform"`
+		Token    string `json:"token"`
+	}
+	if r.Method == http.MethodPut {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF ||
+			body.Platform != "android" || len(body.Token) > 4096 || !tokenPattern.MatchString(body.Token) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		}
 	}
-	p.mu.Unlock()
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = fmt.Fprint(w, count)
+	if err := p.register(s, body.Token); err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
-func main() { plugin.ClientMain(&probe{}) }
+func main() { plugin.ClientMain(&pushPlugin{}) }

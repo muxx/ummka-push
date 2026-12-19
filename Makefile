@@ -1,4 +1,4 @@
-.PHONY: check lint integration
+.PHONY: check lint bundle integration
 
 check: lint integration image
 
@@ -11,9 +11,13 @@ lint:
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.1 run ./...
 	go run golang.org/x/vuln/cmd/govulncheck@v1.3.0 ./...
 
-integration:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o build/probe ./plugin
-	COPYFILE_DISABLE=1 tar -czf build/plugin.tar.gz -C plugin plugin.json -C "$(CURDIR)/build" probe
+bundle:
+	mkdir -p build/server
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o build/server/linux-amd64 ./plugin
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o build/server/linux-arm64 ./plugin
+	COPYFILE_DISABLE=1 tar -czf build/plugin.tar.gz -C plugin plugin.json -C "$(CURDIR)/build" server/linux-amd64 server/linux-arm64
+
+integration: bundle
 	CGO_ENABLED=0 GOOS=linux go test -trimpath -c -o build/check ./integration
 	@set -eu; export DB_PASSWORD=$$(openssl rand -hex 16); \
 	compose="docker compose -p ummka-push-$$$$ -f integration/compose.yaml"; \
@@ -22,7 +26,7 @@ integration:
 	  mattermost/mattermost-enterprise-edition:12.1.0@sha256:059c6ae272a7d54c1f38ed946fb6005aca7b02a096192800da8ee0bd79ade0e7; do \
 	  export MM_IMAGE=$$image; echo "$$image"; \
 	  trap '$$compose down -v' EXIT; \
-	  $$compose run --rm --use-aliases receiver; \
+	  $$compose run --rm receiver; \
 	  $$compose down -v; trap - EXIT; \
 	done
 

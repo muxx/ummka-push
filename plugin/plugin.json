@@ -1,7 +1,14 @@
 {
-  "id": "app.ummka.push-probe",
-  "name": "Ummka Push (test probe)",
-  "version": "0.0.1",
+  "id": "app.ummka.push",
+  "name": "Ummka Push",
+  "description": "Deliver mobile notifications to Ummka alongside the official Mattermost apps.",
+  "version": "0.1.0",
   "min_server_version": "10.10.3",
-  "server": {"executables": {"linux-amd64": "probe"}}
+  "server": {"executables": {"linux-amd64": "server/linux-amd64", "linux-arm64": "server/linux-arm64"}},
+  "settings_schema": {
+    "settings": [
+      {"key": "ServiceURL", "display_name": "Ummka Push URL", "type": "text", "default": "", "help_text": "HTTPS base URL of the trusted delivery service."},
+      {"key": "Secret", "display_name": "Delivery secret", "type": "text", "secret": true, "default": "", "help_text": "Match UMMKA_PUSH_SECRET on the service."}
+    ]
+  }
 }
