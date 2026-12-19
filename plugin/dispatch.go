@@ -154,7 +154,10 @@ func (p *pushPlugin) deliver(ctx context.Context, e event, id string, d device, 
 	}
 	current, _, err := p.load(e.user)
 	c := p.config.Load()
-	if err != nil || current[id] != d || c == nil || ctx.Err() != nil || time.Since(e.created) >= maxAge {
+	if err != nil || current[id] != d || !p.owns(d) {
+		return
+	}
+	if c == nil || ctx.Err() != nil || time.Since(e.created) >= maxAge {
 		return
 	}
 	attemptCtx, cancel := context.WithDeadline(ctx, e.created.Add(maxAge))

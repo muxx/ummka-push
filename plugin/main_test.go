@@ -39,6 +39,10 @@ func (a *fakeAPI) KVCompareAndSet(key string, old, next []byte) (bool, *model.Ap
 	a.records[key] = next
 	return true, nil
 }
+func (a *fakeAPI) KVCompareAndDelete(key string, old []byte) (bool, *model.AppError) {
+	return a.KVCompareAndSet(key, old, nil)
+}
+
 func fixture() (*pushPlugin, *fakeAPI) {
 	api := &fakeAPI{sessions: map[string]*model.Session{"login": {Id: "login", UserId: "owner"}}, records: make(map[string][]byte)}
 	p := &pushPlugin{}
@@ -143,7 +147,7 @@ type staleRead struct {
 }
 
 func (a *staleRead) KVGet(key string) ([]byte, *model.AppError) {
-	if a.remaining > 0 {
+	if strings.HasPrefix(key, "devices:") && a.remaining > 0 {
 		a.remaining--
 		return a.value, nil
 	}

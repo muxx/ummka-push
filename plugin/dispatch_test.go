@@ -370,3 +370,52 @@ func TestRetryExpiresDuringSessionCheck(t *testing.T) {
 		}
 	})
 }
+
+func TestAccountHandoffStopsPendingAndNewDeliveries(t *testing.T) {
+	p, api := fixture()
+	p.pending = make(chan struct{}, 1)
+	first := api.sessions["login"]
+	second := &model.Session{Id: "other", UserId: "next"}
+	api.sessions[second.Id] = second
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	defer srv.Close()
+	p.config.Store(testConfig(srv.URL))
+	put := func(s *model.Session) device {
+		t.Helper()
+		if err := p.register(s, "phone"); err != nil {
+			t.Fatal(err)
+		}
+		d, _, err := p.load(s.UserId)
+		if err != nil || !p.owns(d[s.Id]) {
+			t.Fatal("registration did not claim installation")
+		}
+		return d[s.Id]
+	}
+	old := put(first)
+	p.dispatch(t.Context(), event{user: first.UserId, created: time.Now(), ID: "retry"})
+	current := put(second)
+	p.dispatch(t.Context(), event{user: first.UserId, created: time.Now(), ID: "after-switch"})
+	p.workers.Wait()
+	if calls.Load() != 1 || p.owns(old) {
+		t.Fatal("old session still delivered")
+	}
+	if err := p.retire(first.UserId, first.Id, old); err != nil || !p.owns(current) {
+		t.Fatal("old rejection cleared the new owner")
+	}
+	p.dispatch(t.Context(), event{user: second.UserId, created: time.Now(), ID: "new"})
+	if calls.Load() != 2 {
+		t.Fatal("new login could not deliver")
+	}
+	again := put(first)
+	if err := p.register(second, ""); err != nil || !p.owns(again) || p.owns(old) || p.owns(current) {
+		t.Fatal("stale logout or retry crossed the handoff")
+	}
+}

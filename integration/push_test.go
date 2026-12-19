@@ -337,11 +337,22 @@ func TestPush(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	// The same installation changes accounts while the old login is valid.
+	register(recipient, "author-phone")
+	previous, _, err := recipient.CreatePost(ctx, &model.Post{ChannelId: dm.Id, Message: "previous account"})
+	check(t, err)
+	moved := post("account handoff", dm.Id, "", "new account", 1, 0)
+	if !slices.Equal(relay.tokens(user.Id, moved), []string{"author-phone"}) {
+		t.Fatal("new account did not receive the transferred device")
+	}
 	_, err = recipient.Logout(ctx)
 	check(t, err)
 	post("Ummka logout", channel.Id, "", "@recipient signed out", 0, 0)
 	// Recheck all deliveries after pending workers have had time to run.
 	time.Sleep(time.Second)
+	if len(relay.tokens(author.Id, previous.Id)) != 0 {
+		t.Fatal("previous account still reached the transferred device")
+	}
 	for _, want := range expected {
 		a, b := observed(want.id), official(want.id)
 		t.Logf("%s: ummka=%d proxy=%d", want.name, a, b)
