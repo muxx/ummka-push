@@ -159,16 +159,24 @@ func (p *pushPlugin) deliver(ctx context.Context, e event, id string, d device, 
 			p.API.LogWarn("Push retries exhausted")
 			return
 		}
-		// Waiting for Retry-After must not occupy a worker or block new events.
+		// Hold one reservation for the entire retry sequence. Only the
+		// first attempt runs on a queue worker, which must not wait.
+		retry := func() {
+			select {
+			case <-ctx.Done():
+			case <-time.After(delay):
+				p.deliver(ctx, e, id, d, attempt+1)
+			}
+		}
+		if attempt > 0 {
+			retry()
+			return
+		}
 		select {
 		case p.pending <- struct{}{}:
 			p.workers.Go(func() {
 				defer func() { <-p.pending }()
-				select {
-				case <-ctx.Done():
-				case <-time.After(delay):
-					p.deliver(ctx, e, id, d, attempt+1)
-				}
+				retry()
 			})
 		default:
 			p.dropped.Add(1)
@@ -187,12 +195,18 @@ func (p *pushPlugin) removeRejected(user, id string, d device) {
 var client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func send(ctx context.Context, c *configuration, e event, token string) (int, time.Duration) {
-	payload, err := json.Marshal(struct {
+	data := struct {
 		Token   string   `json:"token"`
 		EventID string   `json:"event_id"`
 		Preview *preview `json:"preview,omitempty"`
-	}{token, e.ID, e.preview})
-	if err != nil {
+	}{token, e.ID, e.preview}
+	payload, err := json.Marshal(data)
+	// JSON escaping can exceed the service limit even for a short preview.
+	if len(payload) > 8192 && data.Preview != nil {
+		data.Preview = nil
+		payload, err = json.Marshal(data)
+	}
+	if err != nil || len(payload) > 8192 {
 		return http.StatusBadRequest, 0
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.ServiceURL+"/v1/android", bytes.NewReader(payload))

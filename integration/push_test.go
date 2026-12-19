@@ -326,7 +326,7 @@ func (s *receiver) handle(w http.ResponseWriter, r *http.Request) {
 		ID      string                        `json:"event_id"`
 		Preview *struct{ Title, Body string } `json:"preview"`
 	}
-	dec := json.NewDecoder(r.Body)
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	dec.DisallowUnknownFields()
 	if r.Header.Get("Authorization") != "Bearer "+s.secret || dec.Decode(&req) != nil || req.Token == "" || len(req.ID) != 64 {
 		s.t.Error("invalid delivery request")

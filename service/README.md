@@ -9,7 +9,7 @@ Supply these settings at runtime.
 - [Google Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) with permission to send FCM messages.
 - `UMMKA_LISTEN` defaults to `127.0.0.1:8080`. Use a private listener behind HTTPS. Keep request headers and bodies out of logs.
 
-Send `POST /v1/android` with `Authorization: Bearer <secret>` and JSON containing `token` and a stable, opaque `event_id` (16–128 ASCII letters, digits, hyphens or underscores). A retry must reuse the ID. Only add `preview` with `title` and `body` (up to 512 and 2048 UTF-8 bytes) when Mattermost permits those fields to leave the server. Omit it for ID-only notifications.
+Send `POST /v1/android` with `Authorization: Bearer <secret>` and JSON containing `token` and a stable, opaque `event_id` (16–128 ASCII letters, digits, hyphens or underscores). A retry must reuse the ID. Only add `preview` with `title` and `body` (up to 512 and 2048 UTF-8 bytes) when Mattermost permits those fields to leave the server. Omit it for ID-only notifications. The entire encoded JSON request must fit in 8,192 bytes. If escaping pushes it over the limit, drop the preview and send the same token and event ID.
 
 | HTTP | Caller action |
 | --- | --- |

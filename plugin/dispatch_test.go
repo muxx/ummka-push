@@ -197,3 +197,44 @@ func TestUnavailableSessionIsNotDeleted(t *testing.T) {
 		t.Fatal("lookup failure removed a registration")
 	}
 }
+
+func TestEscapedPreviewFallsBackToGeneric(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data map[string]string
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&data) != nil ||
+			len(data) != 2 || data["token"] != "phone" || data["event_id"] != "abcdefghijklmnop" {
+			t.Error("oversized request did not fall back to the same generic event")
+		}
+		w.WriteHeader(204)
+	}))
+	defer srv.Close()
+	e := event{ID: "abcdefghijklmnop", preview: &preview{"Channel", strings.Repeat("&", 1500)}}
+	if status, _ := send(t.Context(), testConfig(srv.URL), e, "phone"); status != 204 {
+		t.Fatalf("delivery returned %d", status)
+	}
+}
+
+func TestBothRetriesShareOneSlot(t *testing.T) {
+	p, api := fixture()
+	p.pending = make(chan struct{}, 1)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) < 3 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	defer srv.Close()
+	p.config.Store(testConfig(srv.URL))
+	s := api.sessions["login"]
+	if err := p.register(s, "phone"); err != nil {
+		t.Fatal(err)
+	}
+	p.dispatch(t.Context(), event{user: s.UserId, created: time.Now()})
+	p.workers.Wait()
+	if calls.Load() != 3 || len(p.pending) != 0 || p.dropped.Load() != 0 {
+		t.Fatal("expected three attempts with a single reservation")
+	}
+}
