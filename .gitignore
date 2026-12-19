@@ -1,0 +1,8 @@
+/build/
+.env
+.env.*
+*.pem
+*.p8
+*.key
+*service-account*.json
+google-services.json
