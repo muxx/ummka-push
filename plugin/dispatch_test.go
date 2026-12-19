@@ -1,0 +1,199 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mattermost/mattermost/server/public/model"
+)
+
+func testConfig(base string) *configuration {
+	return &configuration{ServiceURL: base, Secret: strings.Repeat("x", 32)}
+}
+
+func TestDeliveryConfiguration(t *testing.T) {
+	for _, url := range []string{"http://example.org", "https://user@example.org", "https://example.org/?private", "https://example.org/#path", "https:///", "file:///tmp", "http://127.0.0.1.example.org"} {
+		if testConfig(url).valid() {
+			t.Errorf("accepted %q", url)
+		}
+	}
+	if !testConfig("https://example.org/push").valid() || !testConfig("http://127.0.0.1:8080").valid() {
+		t.Fatal("valid service address rejected")
+	}
+	c := testConfig("https://example.org")
+	c.Secret = "short"
+	if c.valid() {
+		t.Fatal("weak secret accepted")
+	}
+}
+
+func TestNotificationDecision(t *testing.T) {
+	p, _ := fixture()
+	p.jobs = make(chan event, 1)
+	msg := model.PushNotification{PostId: "post", Type: model.PushTypeMessage, Message: "server preview", ChannelName: "Team"}
+	original := msg
+	notify := func(m *model.PushNotification, user string) {
+		t.Helper()
+		if replacement, reason := p.NotificationWillBePushed(m, user); replacement != nil || reason != "" {
+			t.Fatal("changed the official delivery decision")
+		}
+	}
+	notify(&msg, "owner")
+	p.config.Store(testConfig("https://example.org"))
+	notify(nil, "owner")
+	notify(&model.PushNotification{Type: model.PushTypeClear, PostId: "other"}, "owner")
+	notify(&msg, "")
+	if len(p.jobs) != 0 {
+		t.Fatal("enqueued a disabled or unsupported event")
+	}
+	notify(&msg, "owner")
+	if msg != original {
+		t.Fatal("modified original notification")
+	}
+	msg.Message = "changed by another plugin"
+	notify(&msg, "owner")
+	if p.dropped.Load() != 1 {
+		t.Fatal("full queue did not drop immediately")
+	}
+	first := <-p.jobs
+	if first.preview == nil || *first.preview != (preview{"Team", "server preview"}) {
+		t.Fatal("wrong preview")
+	}
+	msg.IsIdLoaded = true
+	notify(&msg, "owner")
+	second := <-p.jobs
+	if second.preview != nil || second.ID != first.ID {
+		t.Fatal("ID-only message exposed text or changed identity")
+	}
+	notify(&msg, "other")
+	if (<-p.jobs).ID == first.ID {
+		t.Fatal("notification ID shared across accounts")
+	}
+	msg.IsIdLoaded = false
+	msg.Message = strings.Repeat("я", 1025)
+	notify(&msg, "owner")
+	if (<-p.jobs).preview != nil {
+		t.Fatal("oversized preview forwarded")
+	}
+}
+
+func TestServiceBoundary(t *testing.T) {
+	var redirected atomic.Bool
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { redirected.Store(true) }))
+	defer destination.Close()
+	for _, tc := range []struct {
+		code, want int
+		delay      time.Duration
+	}{
+		{204, 204, 0}, {307, 307, 0}, {400, 400, 0}, {401, 401, 0}, {410, 410, 0}, {502, 502, 0}, {503, 503, 15 * time.Second}, {429, 503, 15 * time.Second},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var data map[string]any
+			if r.Method != "POST" || r.URL.Path != "/v1/android" || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("x", 32) ||
+				json.NewDecoder(r.Body).Decode(&data) != nil || len(data) != 2 || data["event_id"] != "opaque" || data["token"] != "phone" {
+				t.Error("unexpected request")
+			}
+			w.Header().Set("Location", destination.URL)
+			w.Header().Set("Retry-After", "15")
+			w.WriteHeader(tc.code)
+		}))
+		status, delay := send(t.Context(), testConfig(srv.URL), event{ID: "opaque"}, "phone")
+		srv.Close()
+		if status != tc.want || delay != tc.delay {
+			t.Errorf("%d returned %d and %v", tc.code, status, delay)
+		}
+	}
+	if redirected.Load() {
+		t.Fatal("followed redirect with device credentials")
+	}
+}
+
+func TestRetryRechecksRegistration(t *testing.T) {
+	p, api := fixture()
+	p.pending = make(chan struct{}, 1)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(503)
+	}))
+	defer srv.Close()
+	p.config.Store(testConfig(srv.URL))
+	s := api.sessions["login"]
+	before := time.Now().Add(-time.Second)
+	if err := p.register(s, "old"); err != nil {
+		t.Fatal(err)
+	}
+	p.dispatch(t.Context(), event{user: s.UserId, created: before})
+	if calls.Load() != 0 {
+		t.Fatal("sent earlier message to a new login")
+	}
+	p.dispatch(t.Context(), event{user: s.UserId, created: time.Now()})
+	if err := p.register(s, "replacement"); err != nil {
+		t.Fatal(err)
+	}
+	p.workers.Wait()
+	if calls.Load() != 1 || len(p.pending) != 0 {
+		t.Fatal("sent stale retry or leaked slot")
+	}
+}
+
+func TestStopCancelsBackoff(t *testing.T) {
+	p, api := fixture()
+	received := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(503)
+		received <- struct{}{}
+	}))
+	defer srv.Close()
+	p.config.Store(testConfig(srv.URL))
+	if err := p.register(api.sessions["login"], "phone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.OnActivate(); err != nil {
+		t.Fatal(err)
+	}
+	p.NotificationWillBePushed(&model.PushNotification{PostId: "post", Type: model.PushTypeMessage}, "owner")
+	select {
+	case <-received:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no attempt")
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- p.OnDeactivate() }()
+	select {
+	case err := <-stopped:
+		if err != nil || len(p.pending) != 0 {
+			t.Fatal("incomplete shutdown")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("shutdown waited for retry")
+	}
+}
+
+type unavailableSessions struct{ *fakeAPI }
+
+func (a unavailableSessions) GetSession(string) (*model.Session, *model.AppError) {
+	return nil, &model.AppError{Id: "app.session.get.app_error", StatusCode: http.StatusBadRequest}
+}
+
+func TestUnavailableSessionIsNotDeleted(t *testing.T) {
+	p, api := fixture()
+	p.SetAPI(unavailableSessions{api})
+	p.config.Store(testConfig("https://example.invalid"))
+	s := api.sessions["login"]
+	if err := p.register(s, "phone"); err != nil {
+		t.Fatal(err)
+	}
+	p.dispatch(t.Context(), event{user: s.UserId, created: time.Now()})
+	d, _, err := p.load(s.UserId)
+	if err != nil || d[s.Id].Token != "phone" {
+		t.Fatal("lookup failure removed a registration")
+	}
+}

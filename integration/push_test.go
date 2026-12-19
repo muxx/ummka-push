@@ -2,12 +2,16 @@ package integration
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,8 +38,8 @@ func login(t *testing.T, name string) (*model.Client4, *model.User, string) {
 	return c, u, password
 }
 
-// Capture only the fake device's requests to the stock proxy.
-func proxy(t *testing.T, device string) func(string) int {
+// Both HTTP targets run in the disposable Mattermost network namespace.
+func proxy(t *testing.T, device string, relay *receiver) func(string) int {
 	t.Helper()
 	var mu sync.Mutex
 	counts := make(map[string]int)
@@ -47,6 +51,9 @@ func proxy(t *testing.T, device string) func(string) int {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if msg.Type == model.PushTypeMessage && msg.DeviceId != device {
+			t.Error("a non-official device reached the stock proxy")
+		}
 		if msg.Type == model.PushTypeMessage && msg.DeviceId == device {
 			mu.Lock()
 			counts[msg.PostId]++
@@ -54,7 +61,8 @@ func proxy(t *testing.T, device string) func(string) int {
 		}
 		_, _ = w.Write([]byte(`{"status":"OK"}`))
 	})
-	l, err := net.Listen("tcp", "receiver:8080")
+	mux.HandleFunc("POST /v1/android", relay.handle)
+	l, err := net.Listen("tcp", "127.0.0.1:8080")
 	check(t, err)
 	s := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second}
 	t.Cleanup(func() { check(t, s.Close()) })
@@ -76,13 +84,20 @@ func TestPush(t *testing.T) {
 	}
 	ctx := t.Context()
 	device := rand.Text()
-	official := proxy(t, device)
+	relay := &receiver{secret: rand.Text() + rand.Text(), requests: map[string][]string{}, t: t}
+	official := proxy(t, device, relay)
 	sender, author, _ := login(t, "author")
 	bundle, err := os.Open("/probe/plugin.tar.gz")
 	check(t, err)
 	defer func() { check(t, bundle.Close()) }()
 	manifest, _, err := sender.UploadPlugin(ctx, bundle)
 	check(t, err)
+	settings := map[string]string{"ServiceURL": "http://127.0.0.1:8080", "Secret": relay.secret}
+	cfg, err := sender.DoAPIPutJSON(ctx, "/config/patch", map[string]any{
+		"PluginSettings": map[string]any{"Plugins": map[string]any{manifest.Id: settings}},
+	})
+	check(t, err)
+	check(t, cfg.Body.Close())
 	_, err = sender.EnablePlugin(ctx, manifest.Id)
 	check(t, err)
 	recipient, user, password := login(t, "recipient")
@@ -110,34 +125,50 @@ func TestPush(t *testing.T) {
 		t.Fatal("expected a single session without a device")
 	}
 
-	observed := func(post string) int {
+	endpoint := server + "/plugins/" + manifest.Id + "/v1/device"
+	register := func(c *model.Client4, token string) {
 		t.Helper()
-		r, err := recipient.DoAPIRequest(ctx, http.MethodGet, server+"/plugins/"+manifest.Id+"/?post="+post, "", "")
+		data := `{"platform":"android","token":"` + token + `"}`
+		method := http.MethodPut
+		if token == "" {
+			method = http.MethodDelete
+			data = ""
+		}
+		resp, err := c.DoAPIRequest(ctx, method, endpoint, data, "")
 		check(t, err)
-		defer func() { check(t, r.Body.Close()) }()
-		var count int
-		_, err = fmt.Fscan(r.Body, &count)
-		check(t, err)
-		return count
+		check(t, resp.Body.Close())
+		if resp.StatusCode != 204 {
+			t.Fatalf("device status %d", resp.StatusCode)
+		}
 	}
+	unauth := model.NewAPIv4Client(server)
+	resp, _ := unauth.DoAPIRequestReader(ctx, http.MethodPut, endpoint, "application/json", strings.NewReader(`{"platform":"android","token":"fake"}`), map[string]string{"Mattermost-User-Id": user.Id})
+	if resp == nil || resp.StatusCode != 401 {
+		t.Fatal("untrusted request not rejected with 401")
+	}
+	check(t, resp.Body.Close())
+	register(recipient, "phone")
+	register(recipient, "phone")
+	register(sender, "author-phone")
+	observed := func(post string) int { return len(relay.tokens(user.Id, post)) }
 	type expectation struct {
-		name, id    string
-		hook, stock int
+		name, id     string
+		ummka, stock int
 	}
 	var expected []expectation
-	post := func(name, channel, root, message string, hook, stock int) string {
+	post := func(name, channel, root, message string, ummka, stock int) string {
 		t.Helper()
 		p, _, err := sender.CreatePost(ctx, &model.Post{ChannelId: channel, RootId: root, Message: message})
 		check(t, err)
-		expected = append(expected, expectation{name, p.Id, hook, stock})
+		expected = append(expected, expectation{name, p.Id, ummka, stock})
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			a, b := observed(p.Id), official(p.Id)
-			if a == hook && b == stock {
+			if a == ummka && b == stock {
 				break
 			}
-			if time.Now().After(deadline) || a > hook || b > stock {
-				t.Fatalf("%s: hook=%d proxy=%d, want %d/%d", name, a, b, hook, stock)
+			if time.Now().After(deadline) || a > ummka || b > stock {
+				t.Fatalf("%s: ummka=%d proxy=%d, want %d/%d", name, a, b, ummka, stock)
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
@@ -145,7 +176,7 @@ func TestPush(t *testing.T) {
 	}
 
 	post("ordinary channel post", channel.Id, "", "hello", 0, 0)
-	root := post("mention without device", channel.Id, "", "@recipient hello", 1, 0)
+	root := post("mention without official device", channel.Id, "", "@recipient hello", 1, 0)
 	post("direct message", dm.Id, "", "direct", 1, 0)
 	post("thread reply", channel.Id, root, "@recipient reply", 1, 0)
 	_, err = recipient.UpdateThreadFollowForUser(ctx, user.Id, team.Id, root, true)
@@ -162,7 +193,76 @@ func TestPush(t *testing.T) {
 	_, err = recipient.UpdateChannelNotifyProps(ctx, channel.Id, user.Id, map[string]string{"push": "default"})
 	check(t, err)
 	post("followed thread with inherited settings", channel.Id, root, "new reply", 1, 1)
-	post("parallel delivery", channel.Id, "", "@recipient both", 1, 1)
+	both := post("parallel delivery", channel.Id, "", "@recipient both", 1, 1)
+	if !slices.Equal(relay.tokens(user.Id, both), []string{"phone"}) {
+		t.Fatal("wrong recipient")
+	}
+	// Make the service wait until the official delivery has already arrived.
+	blocked := make(chan struct{})
+	release := sync.OnceFunc(func() { close(blocked) })
+	defer release()
+	relay.reply(func(string) int {
+		select {
+		case <-blocked:
+		case <-time.After(12 * time.Second):
+			t.Error("official delivery waited for the relay")
+		}
+		return 410
+	})
+	post("blocked service", channel.Id, "", "@recipient stalled", 1, 1)
+	register(recipient, "replacement")
+	relay.reply(nil)
+	release()
+	var attempts atomic.Int32
+	relay.reply(func(string) int {
+		if attempts.Add(1) == 1 {
+			return 503
+		}
+		return 204
+	})
+	retried := post("retry keeps event identity", channel.Id, "", "@recipient retry", 2, 1)
+	relay.reply(nil)
+	if !slices.Equal(relay.tokens(user.Id, retried), []string{"replacement", "replacement"}) {
+		t.Fatal("retry used unexpected registration")
+	}
+	// A second Ummka login and the official session must all remain independent.
+	second := model.NewAPIv4Client(server)
+	_, _, err = second.Login(ctx, user.Username, password)
+	check(t, err)
+	register(second, "tablet")
+	multi := post("two Ummka sessions", channel.Id, "", "@recipient multiple", 2, 1)
+	got := relay.tokens(user.Id, multi)
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"replacement", "tablet"}) {
+		t.Fatal("wrong session set")
+	}
+	register(second, "")
+	register(second, "")
+	post("unregistered tablet", channel.Id, "", "@recipient unregistered", 1, 1)
+	register(second, "tablet")
+	active, _, err := recipient.GetSessions(ctx, user.Id, "")
+	check(t, err)
+	if len(active) != 3 {
+		t.Fatal("expected three sessions")
+	}
+	var tablet string
+	for _, s := range active {
+		if s.Id != sessions[0].Id && s.DeviceId == "" {
+			tablet = s.Id
+		}
+	}
+	if tablet == "" {
+		t.Fatal("no tablet session")
+	}
+	_, err = recipient.RevokeSession(ctx, user.Id, tablet)
+	check(t, err)
+	post("revoked tablet", channel.Id, "", "@recipient revoked", 1, 1)
+	relay.reply(func(string) int { return 410 })
+	post("permanent device failure", channel.Id, "", "@recipient retired", 1, 1)
+	relay.reply(nil)
+	time.Sleep(300 * time.Millisecond)
+	post("retired device", channel.Id, "", "@recipient retired again", 0, 1)
+	register(recipient, "restored")
 	_, err = recipient.UpdateChannelNotifyProps(ctx, channel.Id, user.Id, map[string]string{"push": "none"})
 	check(t, err)
 	post("channel disabled", channel.Id, "", "@recipient muted", 0, 0)
@@ -181,13 +281,81 @@ func TestPush(t *testing.T) {
 	check(t, err)
 	post("followed thread after device logout", channel.Id, root, "after logout", 1, 0)
 
+	_, err = recipient.Logout(ctx)
+	check(t, err)
+	post("Ummka logout", channel.Id, "", "@recipient signed out", 0, 0)
+	// An event for a different account must not reach the previous recipient.
+	author.NotifyProps["push"] = "mention"
+	author.NotifyProps["push_status"] = "online"
+	_, _, err = sender.PatchUser(ctx, author.Id, &model.UserPatch{NotifyProps: author.NotifyProps})
+	check(t, err)
+	other := model.NewAPIv4Client(server)
+	_, _, err = other.Login(ctx, user.Username, password)
+	check(t, err)
+	reverse, _, err := other.CreatePost(ctx, &model.Post{ChannelId: dm.Id, Message: "to the author"})
+	check(t, err)
+	deadline := time.Now().Add(10 * time.Second)
+	for len(relay.tokens(author.Id, reverse.Id)) == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !slices.Equal(relay.tokens(author.Id, reverse.Id), []string{"author-phone"}) {
+		t.Fatal("second account was not isolated")
+	}
 	// Recheck negative cases and duplicates after the final positive control.
 	time.Sleep(time.Second)
 	for _, want := range expected {
 		a, b := observed(want.id), official(want.id)
-		t.Logf("%s: hook=%d proxy=%d", want.name, a, b)
-		if a != want.hook || b != want.stock {
-			t.Errorf("want %d/%d", want.hook, want.stock)
+		t.Logf("%s: ummka=%d proxy=%d", want.name, a, b)
+		if a != want.ummka || b != want.stock {
+			t.Errorf("want %d/%d", want.ummka, want.stock)
 		}
 	}
+}
+
+type receiver struct {
+	t        *testing.T
+	secret   string
+	mu       sync.Mutex
+	requests map[string][]string
+	respond  func(string) int
+}
+
+func (s *receiver) handle(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Token   string                        `json:"token"`
+		ID      string                        `json:"event_id"`
+		Preview *struct{ Title, Body string } `json:"preview"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if r.Header.Get("Authorization") != "Bearer "+s.secret || dec.Decode(&req) != nil || req.Token == "" || len(req.ID) != 64 {
+		s.t.Error("invalid delivery request")
+		w.WriteHeader(400)
+		return
+	}
+	s.mu.Lock()
+	s.requests[req.ID] = append(s.requests[req.ID], req.Token)
+	respond := s.respond
+	s.mu.Unlock()
+	status := 204
+	if respond != nil {
+		status = respond(req.Token)
+	}
+	if status == 503 {
+		w.Header().Set("Retry-After", "1")
+	}
+	w.WriteHeader(status)
+}
+
+func (s *receiver) tokens(user, post string) []string {
+	sum := sha256.Sum256([]byte(user + ":" + post))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.requests[hex.EncodeToString(sum[:])]...)
+}
+
+func (s *receiver) reply(f func(string) int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.respond = f
 }

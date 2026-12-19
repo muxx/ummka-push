@@ -1,0 +1,22 @@
+# Mattermost plugin
+
+Run `make bundle` at the repository root. Upload `build/plugin.tar.gz` in the Mattermost System Console. The bundle targets Linux AMD64 and ARM64. Tests run on Mattermost Team 10.10.3 and Enterprise 12.1.0.
+
+1. Run the [delivery service](../service/) for one trusted installation.
+2. Configure **Ummka Push URL** with its HTTPS base URL and **Delivery secret** with the same random value as `UMMKA_PUSH_SECRET`. HTTP is only accepted on numeric loopback. Keep the token and request bodies out of logs.
+3. Enable the plugin. Keep mobile push enabled and leave the official Mattermost push server URL unchanged.
+
+## Android registrations
+
+Use the current Mattermost login at `/plugins/app.ummka.push/v1/device`.
+
+- `PUT` with JSON `{"platform":"android","token":"<FCM token>"}` registers or replaces this session's token. Repeat on token rotation. A token moves between sessions of the same account.
+- `DELETE` without a body removes this session's registration. Call before logout.
+
+Both return 204 on success, including repeats. Errors include 400 for invalid input, 401 for a missing or invalid login and 503 for unavailable session or registration storage. The plugin keeps the 64 most recent distinct registrations per user in Mattermost's plugin KV store. A new login at capacity replaces the oldest registration, even if still active. The official device ID stays untouched.
+
+## Delivery limits
+
+The plugin queues message pushes as prepared by Mattermost. ID-only pushes omit previews. Check other notification plugins before deploying, since a later hook can still cancel or edit the official push.
+
+Delivery is best effort. A restart, overload or failed session check can drop an event. Each attempt rechecks the registration and session. Transient service failures get up to two retries within five minutes with the same event ID. A 410 response retires only the rejected registration.

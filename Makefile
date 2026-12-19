@@ -26,7 +26,7 @@ integration: bundle
 	  mattermost/mattermost-enterprise-edition:12.1.0@sha256:059c6ae272a7d54c1f38ed946fb6005aca7b02a096192800da8ee0bd79ade0e7; do \
 	  export MM_IMAGE=$$image; echo "$$image"; \
 	  trap '$$compose down -v' EXIT; \
-	  $$compose run --rm --use-aliases receiver; \
+	  $$compose run --rm receiver; \
 	  $$compose down -v; trap - EXIT; \
 	done
 

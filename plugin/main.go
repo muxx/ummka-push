@@ -2,10 +2,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"regexp"
+	"sync"
+	"sync/atomic"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
@@ -13,6 +16,12 @@ import (
 
 type pushPlugin struct {
 	plugin.MattermostPlugin
+	config  atomic.Pointer[configuration]
+	jobs    chan event
+	pending chan struct{}
+	cancel  context.CancelFunc
+	workers sync.WaitGroup
+	dropped atomic.Uint64
 }
 
 var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9_:.\-]+$`)
