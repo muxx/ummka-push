@@ -285,8 +285,8 @@ func TestPush(t *testing.T) {
 	relay.reply(func(string) int { return 410 })
 	post("permanent device failure", channel.Id, "", "@recipient retired", 1, 1)
 	relay.reply(nil)
-	time.Sleep(300 * time.Millisecond)
-	post("retired device", channel.Id, "", "@recipient retired again", 0, 1)
+	// TestGoneRetiresDevice checks retirement after the worker finishes.
+	// An observed HTTP request alone does not mean the KV update is done.
 	register(recipient, "restored")
 	_, err = recipient.UpdateChannelNotifyProps(ctx, channel.Id, user.Id, map[string]string{"push": "none"})
 	check(t, err)

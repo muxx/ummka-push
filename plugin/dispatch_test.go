@@ -274,3 +274,28 @@ func TestWebhookPreview(t *testing.T) {
 	msg.ChannelName, msg.Message = "Releases", "Builds: ready"
 	checkPreview(msg, &preview{"Releases", "Builds: ready"})
 }
+
+func TestGoneRetiresDevice(t *testing.T) {
+	p, api := fixture()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusGone)
+	}))
+	defer srv.Close()
+	p.config.Store(testConfig(srv.URL))
+	s := api.sessions["login"]
+	if err := p.register(s, "phone"); err != nil {
+		t.Fatal(err)
+	}
+	// Dispatch processes a terminal response and its CAS synchronously.
+	p.dispatch(t.Context(), event{user: s.UserId, created: time.Now(), ID: "first"})
+	d, _, err := p.load(s.UserId)
+	if err != nil || len(d) != 0 {
+		t.Fatal("410 did not remove the rejected registration")
+	}
+	p.dispatch(t.Context(), event{user: s.UserId, created: time.Now(), ID: "next"})
+	if calls.Load() != 1 {
+		t.Fatal("retired device received another request")
+	}
+}
