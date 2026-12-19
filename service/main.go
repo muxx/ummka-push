@@ -2,20 +2,23 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
-	"golang.org/x/oauth2/google"
+	"cloud.google.com/go/auth"
+	"cloud.google.com/go/auth/credentials"
 )
 
 const scope = "https://www.googleapis.com/auth/firebase.messaging"
@@ -94,34 +97,74 @@ func handler(secret string, send func(context.Context, delivery) result) http.Ha
 	return mux
 }
 
+const refreshTimeout = 10 * time.Second
+
+func googleClient() (*http.Client, error) {
+	creds, err := credentials.DetectDefault(&credentials.DetectOptions{
+		Scopes:              []string{scope},
+		DisableAsyncRefresh: true,
+		Client:              &http.Client{Timeout: refreshTimeout},
+		// SDK debug logging includes metadata token responses.
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{Transport: &googleTransport{creds: creds, refresh: make(chan struct{}, 1)}}, nil
+}
+
+type googleTransport struct {
+	creds   *auth.Credentials
+	refresh chan struct{}
+}
+
+func (g *googleTransport) token(parent context.Context) (*auth.Token, error) {
+	ctx, cancel := context.WithTimeout(parent, refreshTimeout)
+	defer cancel()
+	// ADC serializes cache misses. Bound waiting for another refresh too.
+	select {
+	case g.refresh <- struct{}{}:
+		defer func() { <-g.refresh }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return g.creds.Token(ctx)
+}
+
+func (g *googleTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	token, err := g.token(req.Context())
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	signed := req.Clone(req.Context())
+	signed.Header.Set("Authorization", "Bearer "+token.Value)
+	return http.DefaultTransport.RoundTrip(signed)
+}
+
 func run() error {
 	project := os.Getenv("UMMKA_FIREBASE_PROJECT")
 	secret := os.Getenv("UMMKA_PUSH_SECRET")
 	if !projectID.MatchString(project) || len(secret) < 32 || strings.ContainsAny(secret, " \t\r\n") {
 		return errors.New("set UMMKA_FIREBASE_PROJECT and a random UMMKA_PUSH_SECRET of at least 32 characters")
 	}
-	addr := os.Getenv("UMMKA_LISTEN")
-	if addr == "" {
-		addr = "127.0.0.1:8080"
-	}
-	client, err := google.DefaultClient(context.Background(), scope)
+	client, err := googleClient()
 	if err != nil {
 		return errors.New("application default credentials unavailable for Firebase")
 	}
-	server := &http.Server{
-		Addr:              addr,
-		Handler:           handler(secret, fcm(client, project)),
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
-		IdleTimeout: time.Minute, MaxHeaderBytes: 8192,
-	}
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("serve: %w", err)
-	}
-	return nil
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	return serve(ctx,
+		cmp.Or(os.Getenv("UMMKA_LISTEN"), "127.0.0.1:8080"),
+		cmp.Or(os.Getenv("UMMKA_HEALTH_LISTEN"), "127.0.0.1:9100"),
+		handler(secret, fcm(client, project)))
 }
 
 func main() {
 	if err := run(); err != nil {
-		log.Fatal(err)
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error(err.Error())
+		os.Exit(1)
 	}
 }

@@ -1,6 +1,13 @@
 .PHONY: check lint bundle integration
 
-check: lint integration image
+check: lint pre-stop integration image
+
+.PHONY: pre-stop
+pre-stop:
+	@set -eu; dir=$$(mktemp -d); trap 'rm -r "$$dir"' EXIT; \
+	go build -o "$$dir/sleep" ./service/sleep; \
+	status=0; "$$dir/sleep" invalid || status=$$?; test "$$status" = 2; \
+	start=$$(date +%s); "$$dir/sleep" 2; test "$$(date +%s)" -ge "$$((start + 2))"
 
 lint:
 	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
@@ -35,5 +42,6 @@ image:
 	@set -eu; dir=$$(mktemp -d); trap 'rm -r "$$dir"' EXIT; \
 	for arch in amd64 arm64; do \
 		docker buildx build --platform "linux/$$arch" --output "type=local,dest=$$dir/$$arch" .; \
+		go version -m "$$dir/$$arch/usr/bin/sleep" | grep -F "GOARCH=$$arch"; \
 		go version -m "$$dir/$$arch/push" | grep -F "GOARCH=$$arch"; \
 	done
