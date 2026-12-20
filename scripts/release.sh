@@ -2,8 +2,10 @@
 set -euo pipefail
 
 mode=$1
+case "$mode" in check|tag|publish) ;; *) exit 2 ;; esac
 tag=$GITHUB_REF_NAME
 repo=$GITHUB_REPOSITORY
+releases="repos/$repo/releases"
 
 # Resolve through the commits API so annotated and lightweight tags agree.
 verify_tag() {
@@ -15,58 +17,84 @@ verify_tag() {
     fi
 }
 
-if [[ "$mode" == tag ]]; then verify_tag; exit 0; fi
+if [[ "$mode" == tag ]]; then
+    if [[ "$PREFLIGHT_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+        echo "Rerun the workflow from preflight before publishing the image" >&2
+        exit 1
+    fi
+    verify_tag
+    exit 0
+fi
 archive="ummka-push-${tag#v}.tar.gz"
 cd build/release
 sha256sum -c "$archive.sha256"
 
-# Preflight before the image push, then recheck in the release job. A
-# maintainer may already have published the notes or a previous upload failed.
-missing=()
-placeholders=()
-if release=$(gh release view "$tag" --repo "$repo" --json assets,isDraft,isImmutable 2>&1); then
+# The write-authorized jobs can see drafts. Only a successful, complete
+# listing can establish that no release exists for this tag.
+lookup() {
+    gh api "$releases?per_page=100" --paginate --slurp |
+        jq -ce --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] |
+            if length > 1 then error("Ambiguous release tag") else .[0] // {} end'
+}
+
+inspect_assets() {
+    local file asset id
+    missing=()
+    placeholders=()
     for file in "$archive" "$archive.sha256"; do
         asset=$(jq -c --arg file "$file" '.assets[] | select(.name == $file)' <<<"$release")
-        if [[ -n "$asset" ]] && jq -e '.state == "uploaded"' <<<"$asset" >/dev/null; then
-            gh release download "$tag" --repo "$repo" --pattern "$file" --output - | cmp - "$file"
-            continue
+        if [[ -n "$asset" ]]; then
+            id=$(jq -er '.id | numbers' <<<"$asset")
+            if jq -e '.state == "uploaded"' <<<"$asset" >/dev/null; then
+                gh api "$releases/assets/$id" -H "Accept: application/octet-stream" | cmp - "$file"
+                continue
+            fi
+            jq -e '.state == "starter" and .size == 0' <<<"$asset" >/dev/null
+            placeholders+=("$id")
         fi
-        if jq -e .isImmutable <<<"$release" >/dev/null; then
+        if jq -e .immutable <<<"$release" >/dev/null; then
             echo "Immutable release $tag lacks $file" >&2
             exit 1
         fi
-        if [[ -n "$asset" ]]; then
-            # A failed upload can leave an empty starter. Address that exact
-            # asset by ID so a later successful upload can never be clobbered.
-            url=$(jq -er 'select(.state == "starter" and .size == 0) | .apiUrl' <<<"$asset")
-            id=${url##*/}
-            [[ "$id" =~ ^[0-9]+$ ]]
-            placeholders+=("repos/$repo/releases/assets/$id")
-        fi
         missing+=("$file")
     done
-elif [[ "$release" != "release not found" ]]; then
-    echo "$release" >&2
-    exit 1
-fi
+}
 
 verify_tag
+release=$(lookup)
+if [[ "$release" == '{}' ]]; then
+    if [[ "$mode" == check ]]; then exit 0; fi
+    release=$(gh api "$releases" -X POST -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
+        -F draft=true -F generate_release_notes=true)
+fi
+release_id=$(jq -er '.id | numbers' <<<"$release")
+inspect_assets
 if [[ "$mode" == check ]]; then exit 0; fi
-[[ "$mode" == publish ]]
-if [[ "$release" == "release not found" ]]; then
-    gh release create "$tag" "$archive" "$archive.sha256" --repo "$repo" --verify-tag --generate-notes
-else
-    if (( ${#placeholders[@]} )); then
-        for asset in "${placeholders[@]}"; do
-            gh api "$asset" | jq -e '.state == "starter" and .size == 0' >/dev/null
-            gh api --method DELETE "$asset"
-        done
-    fi
-    if (( ${#missing[@]} )); then
-        gh release upload "$tag" "${missing[@]}" --repo "$repo"
-    fi
-    if jq -e .isDraft <<<"$release" >/dev/null; then
-        verify_tag
-        gh release edit "$tag" --repo "$repo" --tag "$tag" --verify-tag --draft=false
-    fi
+
+# Never replace a completed asset. A failed upload may leave an empty starter.
+if (( ${#placeholders[@]} )); then
+    for id in "${placeholders[@]}"; do
+        gh api "$releases/assets/$id" | jq -e '.state == "starter" and .size == 0' >/dev/null
+        gh api "$releases/assets/$id" -X DELETE
+    done
+fi
+if (( ${#missing[@]} )); then
+    for file in "${missing[@]}"; do
+        printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
+            curl -fsS -H @- -H 'Content-Type: application/octet-stream' --data-binary "@$file" \
+                "https://uploads.github.com/$releases/$release_id/assets?name=$file" >/dev/null
+    done
+fi
+
+# A concurrent change to the draft must never publish a different release.
+release=$(lookup)
+if [[ $(jq -er '.id | numbers' <<<"$release") != "$release_id" ]]; then
+    echo "Release for $tag changed during upload" >&2
+    exit 1
+fi
+inspect_assets
+test "${#missing[@]}" -eq 0
+verify_tag
+if jq -e .draft <<<"$release" >/dev/null; then
+    gh api "$releases/$release_id" -X PATCH -F draft=false --silent
 fi

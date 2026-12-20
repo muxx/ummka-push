@@ -47,6 +47,8 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'muxx/ummka-push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      attempt: ${{ steps.inspect.outputs.attempt }}
     # GitHub only exposes draft releases to callers with push access.
     permissions:
       contents: write
@@ -59,9 +61,12 @@ jobs:
           name: tested-plugin
           path: build/release
       - name: Check drafts and published assets before updating the image
+        id: inspect
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/release.sh check
+        run: |
+          bash scripts/release.sh check
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: preflight
@@ -85,6 +90,7 @@ jobs:
       - name: Confirm the tag before pushing the image
         env:
           GH_TOKEN: ${{ github.token }}
+          PREFLIGHT_ATTEMPT: ${{ needs.preflight.outputs.attempt }}
         run: bash scripts/release.sh tag
       - name: Publish the service image
         run: |

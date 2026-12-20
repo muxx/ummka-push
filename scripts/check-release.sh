@@ -17,27 +17,53 @@ for tag in "v1$version" "v0$version" "$version" "v$version-rc.1" "v$version.1"; 
     fi
 done
 
-# Exercise the exact publication commands offline, including partial retries.
+# Exercise the release API offline, including retries and a replaced draft.
 script="$PWD/scripts/release.sh"
 cd "$out"
 export GITHUB_REPOSITORY=example/test GITHUB_REF_NAME="v$version" GITHUB_SHA=original
-export PATH="$out:$PATH"
+export PATH="$out:$PATH" GH_TOKEN=fixture GITHUB_RUN_ATTEMPT=2 PREFLIGHT_ATTEMPT=2
+export fixture="$out"
 cat > gh <<'STUB'
 #!/usr/bin/env bash
 set -eu
-case "$1 $2" in
-    "api repos/example/test/commits/refs%2Ftags%2F$GITHUB_REF_NAME") echo "${MOCK_SHA:-original}" ;;
-    "api repos/example/test/releases/assets/42") cat ../../asset ;;
-    "api --method") echo "$*" >> ../../writes ;;
-    "release view")
-        if [[ ! -f ../../release ]]; then echo "release not found" >&2; exit 1; fi
-        cat ../../release ;;
-    "release download") cat "../../$7" ;;
-    "release create"|"release upload"|"release edit") echo "$*" >> ../../writes ;;
+cd "$fixture"
+case "$2" in
+    "repos/example/test/commits/refs%2Ftags%2F$GITHUB_REF_NAME") echo "${MOCK_SHA:-original}" ;;
+    'repos/example/test/releases?per_page=100')
+        [[ "$*" == *"--paginate --slurp" ]] || exit 2
+        if [[ -f release ]]; then jq -c '[[],[.]]' release; else echo '[[]]'; fi ;;
+    repos/example/test/releases)
+        [[ "$*" == *"-X POST"* && "$*" == *"draft=true"* ]] || exit 2
+        echo create >> writes
+        echo '{"id":7,"draft":true,"assets":[]}' | jq --arg tag "$GITHUB_REF_NAME" '.tag_name=$tag' | tee release ;;
+    repos/example/test/releases/assets/42)
+        if [[ "$*" == *"-X DELETE"* ]]; then echo delete >> writes; else cat asset; fi ;;
+    repos/example/test/releases/assets/1|repos/example/test/releases/assets/2) cat "file-${2##*/}" ;;
+    repos/example/test/releases/7)
+        [[ "$*" == *"-X PATCH -F draft=false"* ]] || exit 2
+        echo publish >> writes
+        jq '.draft=false' release > next && mv next release ;;
     *) exit 2 ;;
 esac
 STUB
-chmod +x gh
+cat > curl <<'STUB'
+#!/usr/bin/env bash
+set -eu
+read -r auth
+test "$auth" = "Authorization: Bearer fixture"
+url=${!#}
+file=${url#https://uploads.github.com/repos/example/test/releases/7/assets?name=}
+[[ "$file" != "$url" && "$*" == *"--data-binary @$file"* ]] || exit 2
+id=1
+if [[ "$file" == *.sha256 ]]; then id=2; fi
+cp "$file" "$fixture/file-$id"
+cd "$fixture"
+echo "upload $id" >> writes
+jq --arg name "$file" --argjson id "$id" --argjson owner "${OWNER:-7}" \
+    '.id=$owner | .assets |= (map(select(.name != $name)) + [{name:$name,state:"uploaded",id:$id}])' release > next
+mv next release
+STUB
+chmod +x gh curl
 expect_failure() {
     if bash "$script" "$1" >/dev/null 2>&1; then
         echo "Unexpected release success" >&2
@@ -45,39 +71,44 @@ expect_failure() {
     fi
     test ! -f writes
 }
+bash "$script" tag
+PREFLIGHT_ATTEMPT=1 expect_failure tag
 MOCK_SHA=moved expect_failure tag
 MOCK_SHA=moved expect_failure check
 MOCK_SHA=moved expect_failure publish
+echo invalid > release
+expect_failure check
+rm release
 bash "$script" check
 test ! -f writes
 bash "$script" publish
-grep -Fx "release create v$version $archive $archive.sha256 --repo example/test --verify-tag --generate-notes" writes
+test "$(cat writes)" = $'create\nupload 1\nupload 2\npublish'
 rm writes
-
-echo '{"assets":[],"isImmutable":true}' > release
-expect_failure check
-cp "$dir/$archive" .
-printf '{"assets":[{"name":"%s","state":"uploaded"}],"isDraft":true}\n' "$archive" > release
-bash "$script" publish
-grep -Fx "release upload v$version $archive.sha256 --repo example/test" writes
-grep -Fx "release edit v$version --repo example/test --tag v$version --verify-tag --draft=false" writes
-rm writes
-cp "$dir/$archive.sha256" .
-printf '{"assets":[{"name":"%s","state":"uploaded"},{"name":"%s.sha256","state":"uploaded"}]}\n' "$archive" "$archive" > release
 bash "$script" publish
 test ! -f writes
-printf x >> "$archive"
+
+jq '.assets |= .[:1] | .immutable=true' release > partial
+cp partial release
+expect_failure check
+jq '.immutable=false | .draft=true' partial > release
+bash "$script" publish
+test "$(cat writes)" = $'upload 2\npublish'
+rm writes
+printf x >> file-1
 expect_failure check
 expect_failure publish
-printf '{"assets":[{"name":"%s","state":"starter","size":0,"apiUrl":"https://api.github.com/repos/example/test/releases/assets/42"}]}\n' "$archive" > release
+jq '.assets[0] |= (.state="starter" | .id=42 | .size=0)' release > next && mv next release
 echo '{"state":"uploaded","size":10}' > asset
 expect_failure publish
 echo '{"state":"starter","size":0}' > asset
 bash "$script" check
 test ! -f writes
 bash "$script" publish
-grep -Fx "api --method DELETE repos/example/test/releases/assets/42" writes
-grep -Fx "release upload v$version $archive $archive.sha256 --repo example/test" writes
+test "$(cat writes)" = $'delete\nupload 1'
+rm writes release
+if OWNER=8 bash "$script" publish 2>error; then exit 1; fi
+grep -q "changed during upload" error
+test "$(cat writes)" = $'create\nupload 1\nupload 2'
 rm writes release
 printf x >> "$dir/$archive"
 expect_failure publish
