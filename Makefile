@@ -1,6 +1,7 @@
 .PHONY: check lint bundle integration
 
 check: lint pre-stop integration image
+	bash scripts/check-release.sh
 
 .PHONY: pre-stop
 pre-stop:
@@ -22,7 +23,7 @@ bundle:
 	mkdir -p build/server
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o build/server/linux-amd64 ./plugin
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o build/server/linux-arm64 ./plugin
-	COPYFILE_DISABLE=1 tar -czf build/plugin.tar.gz -C plugin plugin.json -C "$(CURDIR)/build" server/linux-amd64 server/linux-arm64
+	COPYFILE_DISABLE=1 tar $(BUNDLE_FLAGS) -czf build/plugin.tar.gz -C plugin plugin.json -C "$(CURDIR)/build" server/linux-amd64 server/linux-arm64
 
 integration: bundle
 	CGO_ENABLED=0 GOOS=linux go test -trimpath -c -o build/check ./integration

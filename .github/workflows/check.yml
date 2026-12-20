@@ -11,35 +11,72 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - &install-gh
+        name: Install GitHub CLI 2.106.1
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o gh.tar.gz https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_amd64.tar.gz
+          echo "1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d  gh.tar.gz" | sha256sum -c -
+          tar -xzf gh.tar.gz gh_2.106.1_linux_amd64/bin/gh
+          echo "$RUNNER_TEMP/gh_2.106.1_linux_amd64/bin" >> "$GITHUB_PATH"
+      - run: gh version
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-      - run: make check
+      - name: Test with reproducible plugin archive metadata
+        run: make check BUNDLE_FLAGS="--mtime=@0 --owner=0 --group=0 --numeric-owner"
+      - name: Prepare the tested plugin for release
+        id: plugin
+        if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'muxx/ummka-push'
+        run: bash scripts/package-plugin.sh "$GITHUB_REF_NAME" build/release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.plugin.outcome == 'success'
+        with:
+          name: tested-plugin
+          path: build/release/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
 
-  publish:
+  preflight:
     needs: check
     if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'muxx/ummka-push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      attempt: ${{ steps.inspect.outputs.attempt }}
+    # GitHub only exposes draft releases to callers with push access.
+    permissions:
+      contents: write
+    steps:
+      - *checkout
+      - *install-gh
+      - &download-plugin
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tested-plugin
+          path: build/release
+      - name: Check drafts and published assets before updating the image
+        id: inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/release.sh check
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Validate release version
-        shell: bash
-        run: |
-          number='(0|[1-9][0-9]*)'
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v${number}[.]${number}[.]${number}$ ]]; then
-            echo "Expected a vX.Y.Z release tag" >&2
-            exit 1
-          fi
-          echo "IMAGE=ghcr.io/muxx/ummka-push:${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           version: v0.39.1
@@ -49,9 +86,31 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - *install-gh
+      - name: Confirm the tag before pushing the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFLIGHT_ATTEMPT: ${{ needs.preflight.outputs.attempt }}
+        run: bash scripts/release.sh tag
       - name: Publish the service image
         run: |
+          IMAGE="ghcr.io/muxx/ummka-push:${GITHUB_REF_NAME#v}"
           docker buildx build --platform linux/amd64,linux/arm64 \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --tag "$IMAGE" --push .
           docker buildx imagetools inspect "$IMAGE"
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - *checkout
+      - *install-gh
+      - *download-plugin
+      - name: Publish the verified plugin and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release.sh publish
