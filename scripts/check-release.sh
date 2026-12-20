@@ -38,6 +38,7 @@ case "$2" in
         if [[ -f release ]]; then jq -c '[[],[.]]' release; else echo '[[]]'; fi ;;
     repos/example/test/releases)
         [[ "$*" == *"-X POST"* && "$*" == *"draft=true"* ]] || exit 2
+        [[ "$*" == *"tag_name=$GITHUB_REF_NAME"* && "$*" != *"target_commitish"* ]] || exit 3
         echo create >> writes
         echo '{"id":7,"draft":true,"assets":[]}' | jq --arg tag "$GITHUB_REF_NAME" '.tag_name=$tag' | tee release ;;
     repos/example/test/releases/assets/42)

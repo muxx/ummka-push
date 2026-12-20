@@ -33,4 +33,4 @@ A `vX.Y.Z` tag publishes `ghcr.io/muxx/ummka-push:X.Y.Z` for Linux AMD64 and ARM
 
 Finish editing the draft and assets before `preflight` starts. Wait until `release` finishes before editing them again.
 
-Retry the original tag and commit. To retry the image job, rerun from `preflight` or rerun the entire workflow so the same attempt checks drafts and published assets. If only `release` failed, retry that job. Use a new version for code changes.
+Retry the original tag and commit. Omit `target_commitish` when creating a release for the verified tag to avoid [extra workflow permissions](https://docs.github.com/en/rest/releases/releases#create-a-release) after the default branch advances. To retry the image job, rerun from `preflight` or rerun the entire workflow so the same attempt checks drafts and published assets. If only `release` failed, retry that job. Use a new version for code changes.

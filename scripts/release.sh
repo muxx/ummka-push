@@ -64,7 +64,7 @@ verify_tag
 release=$(lookup)
 if [[ "$release" == '{}' ]]; then
     if [[ "$mode" == check ]]; then exit 0; fi
-    release=$(gh api "$releases" -X POST -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
+    release=$(gh api "$releases" -X POST -f tag_name="$tag" \
         -F draft=true -F generate_release_notes=true)
 fi
 release_id=$(jq -er '.id | numbers' <<<"$release")
