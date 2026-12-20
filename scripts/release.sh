@@ -96,5 +96,10 @@ inspect_assets
 test "${#missing[@]}" -eq 0
 verify_tag
 if jq -e .draft <<<"$release" >/dev/null; then
-    gh api "$releases/$release_id" -X PATCH -f tag_name="$tag" -F draft=false --silent
+    # The protected tag fixes the code. A manual draft may still carry an
+    # old workflow target that the Actions token cannot use for an update.
+    branch=$(gh api "repos/$repo" --jq .default_branch)
+    test -n "$branch"
+    gh api "$releases/$release_id" -X PATCH -f tag_name="$tag" -F draft=false \
+        -f target_commitish="$branch" -f make_latest=legacy --silent
 fi

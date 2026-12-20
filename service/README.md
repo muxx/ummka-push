@@ -31,6 +31,6 @@ The image runs as non-root and supports a read-only root filesystem. Set `securi
 
 A `vX.Y.Z` tag publishes `ghcr.io/muxx/ummka-push:X.Y.Z` for Linux AMD64 and ARM64 and the matching [plugin archive](../plugin/). Anonymous pulls require a public package. Deploy by image digest.
 
-Finish editing the draft and assets before `preflight` starts. Wait until `release` finishes before editing them again.
+Finish manual edits before `preflight` and wait for `release` to finish before editing again. Keep the default branch as the target of manual drafts. Once the tag exists, omit `target_commitish` on creation and use the default branch when publishing a draft to avoid [extra workflow permissions](https://docs.github.com/en/rest/releases/releases#update-a-release). GitHub selects Latest by date and version.
 
-Retry the original tag and commit. Omit `target_commitish` when creating a release for the verified tag to avoid [extra workflow permissions](https://docs.github.com/en/rest/releases/releases#create-a-release) after the default branch advances. To retry the image job, rerun from `preflight` or rerun the entire workflow so the same attempt checks drafts and published assets. If only `release` failed, retry that job. Use a new version for code changes.
+Retry the original tag and commit. To retry the image job, rerun from `preflight` or rerun the entire workflow so the same attempt checks drafts and published assets. If only `release` failed, retry that job. Use a new version for code changes.

@@ -28,6 +28,7 @@ cat > gh <<'STUB'
 set -eu
 cd "$fixture"
 case "$2" in
+    repos/example/test) echo main ;;
     "repos/example/test/commits/refs%2Ftags%2F$GITHUB_REF_NAME")
         if [[ -n "${RETAG:-}" && -f release ]]; then
             jq '.tag_name="v0.0.0"' release > next && mv next release
@@ -35,7 +36,12 @@ case "$2" in
         echo "${MOCK_SHA:-original}" ;;
     'repos/example/test/releases?per_page=100')
         [[ "$*" == *"--paginate --slurp" ]] || exit 2
-        if [[ -f release ]]; then jq -c '[[],[.]]' release; else echo '[[]]'; fi ;;
+        # A newer version has already shipped when the older draft is retried.
+        if [[ -f release ]]; then
+            jq -c '[[{id:8,tag_name:"v999999.0.0",draft:false}],[.]]' release
+        else
+            echo '[[]]'
+        fi ;;
     repos/example/test/releases)
         [[ "$*" == *"-X POST"* && "$*" == *"draft=true"* ]] || exit 2
         [[ "$*" == *"tag_name=$GITHUB_REF_NAME"* && "$*" != *"target_commitish"* ]] || exit 3
@@ -46,6 +52,10 @@ case "$2" in
     repos/example/test/releases/assets/1|repos/example/test/releases/assets/2) cat "file-${2##*/}" ;;
     repos/example/test/releases/7)
         [[ "$*" == *"-X PATCH -f tag_name=$GITHUB_REF_NAME -F draft=false"* ]] || exit 2
+        [[ "$*" == *"-f make_latest=legacy"* ]] || exit 2
+        if jq -e '.target_commitish == "old-sha"' release >/dev/null; then
+            [[ "$*" == *"-f target_commitish=main"* ]] || exit 2
+        fi
         echo publish >> writes
         jq --arg tag "${6#tag_name=}" '.draft=false | .tag_name=$tag' release > next && mv next release ;;
     *) exit 2 ;;
@@ -96,7 +106,7 @@ test ! -f writes
 jq '.assets |= .[:1] | .immutable=true' release > partial
 cp partial release
 expect_failure check
-jq '.immutable=false | .draft=true' partial > release
+jq '.immutable=false | .draft=true | .target_commitish="old-sha"' partial > release
 bash "$script" publish
 test "$(cat writes)" = $'upload 2\npublish'
 rm writes
