@@ -1,6 +1,8 @@
 # Mattermost plugin
 
-Run `make bundle` at the repository root. Upload `build/plugin.tar.gz` in the Mattermost System Console. The bundle targets Linux AMD64 and ARM64. Tests run on Mattermost Team 10.10.3 and Enterprise 12.1.0.
+Download `ummka-push-X.Y.Z.tar.gz` and its `.sha256` file from [GitHub Releases](https://github.com/muxx/ummka-push/releases). Run `sha256sum -c ummka-push-X.Y.Z.tar.gz.sha256` in the download directory and upload the verified archive in the Mattermost System Console.
+
+To build from source, run `make bundle` at the repository root and use `build/plugin.tar.gz`. The bundle targets Linux AMD64 and ARM64. Tests run on Mattermost Team 10.10.3 and Enterprise 12.1.0.
 
 1. Run the [delivery service](../service/) for one trusted installation.
 2. Configure **Ummka Push URL** with its HTTPS base URL and **Delivery secret** with the same random value as `UMMKA_PUSH_SECRET`. HTTP is only accepted on numeric loopback. Keep the token and request bodies out of logs.

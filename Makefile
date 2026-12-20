@@ -1,6 +1,7 @@
 .PHONY: check lint bundle integration
 
 check: lint pre-stop integration image
+	bash scripts/check-release.sh
 
 .PHONY: pre-stop
 pre-stop:
