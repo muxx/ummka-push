@@ -28,7 +28,11 @@ cat > gh <<'STUB'
 set -eu
 cd "$fixture"
 case "$2" in
-    "repos/example/test/commits/refs%2Ftags%2F$GITHUB_REF_NAME") echo "${MOCK_SHA:-original}" ;;
+    "repos/example/test/commits/refs%2Ftags%2F$GITHUB_REF_NAME")
+        if [[ -n "${RETAG:-}" && -f release ]]; then
+            jq '.tag_name="v0.0.0"' release > next && mv next release
+        fi
+        echo "${MOCK_SHA:-original}" ;;
     'repos/example/test/releases?per_page=100')
         [[ "$*" == *"--paginate --slurp" ]] || exit 2
         if [[ -f release ]]; then jq -c '[[],[.]]' release; else echo '[[]]'; fi ;;
@@ -40,9 +44,9 @@ case "$2" in
         if [[ "$*" == *"-X DELETE"* ]]; then echo delete >> writes; else cat asset; fi ;;
     repos/example/test/releases/assets/1|repos/example/test/releases/assets/2) cat "file-${2##*/}" ;;
     repos/example/test/releases/7)
-        [[ "$*" == *"-X PATCH -F draft=false"* ]] || exit 2
+        [[ "$*" == *"-X PATCH -f tag_name=$GITHUB_REF_NAME -F draft=false"* ]] || exit 2
         echo publish >> writes
-        jq '.draft=false' release > next && mv next release ;;
+        jq --arg tag "${6#tag_name=}" '.draft=false | .tag_name=$tag' release > next && mv next release ;;
     *) exit 2 ;;
 esac
 STUB
@@ -81,7 +85,8 @@ expect_failure check
 rm release
 bash "$script" check
 test ! -f writes
-bash "$script" publish
+RETAG=1 bash "$script" publish
+jq -e --arg tag "$GITHUB_REF_NAME" '.tag_name == $tag' release >/dev/null
 test "$(cat writes)" = $'create\nupload 1\nupload 2\npublish'
 rm writes
 bash "$script" publish

@@ -31,4 +31,6 @@ The image runs as non-root and supports a read-only root filesystem. Set `securi
 
 A `vX.Y.Z` tag publishes `ghcr.io/muxx/ummka-push:X.Y.Z` for Linux AMD64 and ARM64 and the matching [plugin archive](../plugin/). Anonymous pulls require a public package. Deploy by image digest.
 
+Finish editing the draft and assets before `preflight` starts. Wait until `release` finishes before editing them again.
+
 Retry the original tag and commit. To retry the image job, rerun from `preflight` or rerun the entire workflow so the same attempt checks drafts and published assets. If only `release` failed, retry that job. Use a new version for code changes.

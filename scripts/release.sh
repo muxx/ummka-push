@@ -96,5 +96,5 @@ inspect_assets
 test "${#missing[@]}" -eq 0
 verify_tag
 if jq -e .draft <<<"$release" >/dev/null; then
-    gh api "$releases/$release_id" -X PATCH -F draft=false --silent
+    gh api "$releases/$release_id" -X PATCH -f tag_name="$tag" -F draft=false --silent
 fi
